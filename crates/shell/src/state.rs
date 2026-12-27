@@ -210,6 +210,10 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    /// Show the outputs to choose from: for this program, or the usual one when empty.
+    Outputs(String),
+    /// Give a program an output of its own, or none.
+    Route(String, Option<String>),
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -376,6 +380,8 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    /// Whose outputs are listed in Home: a program, or the usual one when empty.
+    pub outputs: Option<String>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -466,6 +472,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            outputs: None,
             net: Default::default(),
             battery: None,
             screens: vec![],

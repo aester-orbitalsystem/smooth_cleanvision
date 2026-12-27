@@ -300,7 +300,20 @@ impl App {
             }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
+                self.st.outputs = None;
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::Outputs(exe) => {
+                self.st.outputs = if self.st.outputs.as_ref() == Some(&exe) { None } else { Some(exe) };
+                self.dirty |= topic::SOUND;
+            }
+            Act::Route(exe, to) => {
+                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
+                    s.output.clone_from(&to);
+                }
+                self.st.outputs = None;
+                let _ = self.to.audio.send(audio::Cmd::Route(exe, to));
                 self.dirty |= topic::SOUND;
             }
             Act::Mixer => {
