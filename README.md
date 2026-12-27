@@ -20,6 +20,9 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 ## What this fork changes
 
 This is a personal fork of [Smooth](https://github.com/fursonek/smooth), with a cleaner look and a panel built around sound.
+It is made in two parts: the first is out with version 0.6.1, the second is planned.
+
+### Part one: available since 0.6.1
 
 **A panel for sound**
 - The home panel now holds the player and the sound controls. The timer, stash, to-do list, notifications and calendar have been removed from it.
@@ -42,6 +45,12 @@ This is a personal fork of [Smooth](https://github.com/fursonek/smooth), with a 
 
 **Updates**
 - Updates come from this fork's releases, not from the original project.
+
+### Part two: planned, not available yet
+
+- A click on the date in the bar opens the original date panel again. For now it opens the sound panel.
+
+What else goes into part two is still to be decided, and will be added here.
 
 ## What it does
 
