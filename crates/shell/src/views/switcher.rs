@@ -100,17 +100,19 @@ mod tests {
         }
         let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
         let (w, h) = size(&st, ctx);
-        let mut shown = vec![];
+        let (mut shown, mut glides) = (vec![], true);
         let gfx = smooth_compose::Gfx::new().unwrap();
         gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
             p.inner(rect(0.0, 0.0, w, h), |p| {
                 let mut ui = Ui::new(p, &st, ctx);
                 draw(&mut ui);
                 shown = ui.out.thumbs.iter().map(|t| t.0).collect();
+                glides = ui.out.ring_glides();
             })
         })
         .unwrap();
         assert_eq!(shown, [1, 2]);
+        assert!(!glides, "the frame would pass behind the pictures");
     }
 
     #[test]
