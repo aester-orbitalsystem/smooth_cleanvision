@@ -49,7 +49,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.media && st.track.is_some() {
         y += 116.0 + 10.0;
     }
-    y += main_height(st) + programs_height(st).0 + 10.0;
+    y += super::meters::height(st) + main_height(st) + programs_height(st).0 + 10.0;
     if h.timer {
         y += 52.0 + 10.0;
     }
@@ -90,6 +90,7 @@ pub fn draw(ui: &mut Ui) {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
+    super::meters::draw(ui, a.cut_top(super::meters::height(st)));
     usual_output(ui, a.cut_top(main_height(st)));
     let (seen, all) = programs_height(st);
     let list = a.cut_top(seen.min(a.h));

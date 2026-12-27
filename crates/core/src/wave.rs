@@ -301,16 +301,13 @@ const REST: f32 = 0.25;
 fn reach(z: &Zone) -> f32 {
     (REST + 1.3 * z.level.max(0.0).powf(0.8)).min(1.0)
 }
-/// A half circle around where the listener sits: the angle is the place of a sound, the distance how loud it is. The zones
-/// melt into one shape, with the bass on its own in front.
-fn fan(c: &Canvas, d: &Detail) -> Vec<u8> {
-    const X: f32 = W / 2.0;
-    const Y: f32 = 17.2;
-    const R: f32 = 12.4;
-    // One value every three degrees, from left to right.
-    const STEP: f32 = 3.0;
+/// Degrees from one value of a petal to the next.
+const STEP: f32 = 3.0;
+/// The shapes of the fan from back to front, each with how opaque it is: how far it reaches (0–1) every `STEP` degrees,
+/// from left to right.
+pub fn petals(zones: &[Zone; ZONES]) -> [(Vec<f32>, f32); ZONES] {
     let petals: [_; ZONES] = std::array::from_fn(|n| {
-        let z = d.zones[n];
+        let z = zones[n];
         // A pair of petals that part as the sound gets wider; a narrow one is a single petal.
         let (apart, soft) = (z.width * 62.0, [9.0, 14.0, 19.0][n] + 5.0 * z.width);
         // Between the two the shape only sinks once they are well apart.
@@ -336,7 +333,15 @@ fn fan(c: &Canvas, d: &Detail) -> Vec<u8> {
             .collect()
     };
     let bass: Vec<f32> = (0..=60).map(|i| petals[0](i as f32 * STEP - 90.0)).collect();
-    let shapes = [(melt(ZONES), 0.34), (melt(2), 0.42), (bass, 1.0)];
+    [(melt(ZONES), 0.34), (melt(2), 0.42), (bass, 1.0)]
+}
+/// A half circle around where the listener sits: the angle is the place of a sound, the distance how loud it is. The zones
+/// melt into one shape, with the bass on its own in front.
+fn fan(c: &Canvas, d: &Detail) -> Vec<u8> {
+    const X: f32 = W / 2.0;
+    const Y: f32 = 17.2;
+    const R: f32 = 12.4;
+    let shapes = petals(&d.zones);
     c.each(|x, y, _| {
         let (px, py) = (x - X, Y - y);
         let q = px.hypot(py);

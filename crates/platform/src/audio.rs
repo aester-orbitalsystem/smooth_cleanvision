@@ -2,6 +2,7 @@
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
 use crate::util::{process_path, take};
 use crate::Post;
+use smooth_core::meters::{Meters, Readings};
 use smooth_core::wave::{fft, Detail, Ear};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -476,6 +477,113 @@ pub fn stop_listening() {
     LISTENING.fetch_or(1, Relaxed);
 }
 
+/// The number of the one that measures, as above.
+static MEASURING: AtomicU32 = AtomicU32::new(1);
+/// Measure what `app` plays, or whatever plays if it is empty, and report about 60 times a second while there is any
+/// sound. As above, the sound itself is thrown away.
+pub fn measure(app: String, post: Post<Box<Readings>>) {
+    let me = (MEASURING.load(Relaxed) | 1).wrapping_add(1);
+    MEASURING.store(me, Relaxed);
+    crate::util::thread("meters", move || {
+        while MEASURING.load(Relaxed) == me {
+            let _ = meter(me, &app, &post);
+            if MEASURING.load(Relaxed) == me {
+                post(Box::default());
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    });
+}
+pub fn stop_measuring() {
+    MEASURING.fetch_or(1, Relaxed);
+}
+fn meter(me: u32, app: &str, post: &Post<Box<Readings>>) -> Result<()> {
+    let e = enumerator()?;
+    let Some(tap) = Tap::open(&e, app)? else { return Ok(()) };
+    let mut meters = Meters::new(tap.rate);
+    let (mut looked, mut heard, mut checked) = (Instant::now(), None::<Instant>, Instant::now());
+    let mut idle = false;
+    while MEASURING.load(Relaxed) == me {
+        // With nothing to show there is no hurry.
+        std::thread::sleep(if idle { Duration::from_millis(100) } else { SHAPE_EVERY });
+        let now = Instant::now();
+        let any = tap.drain(|frame| {
+            let side = |k: usize| frame.map_or(0.0, |f| f[k.min(f.len() - 1)]);
+            meters.push(side(0), side(1));
+        })?;
+        if any {
+            heard = Some(now);
+        }
+        let playing = heard.is_some_and(|h| now - h < Duration::from_millis(60));
+        let seen = meters.look(playing, (now - looked).as_secs_f32());
+        idle = seen.is_none();
+        if let Some(r) = seen.filter(|_| MEASURING.load(Relaxed) == me) {
+            post(Box::new(r.clone()));
+        }
+        looked = now;
+        if idle && now - checked > Duration::from_secs(2) {
+            checked = now;
+            // Is it playing somewhere else by now?
+            if take(unsafe { output_of(&e, app)?.GetId()? }) != tap.device {
+                break;
+            }
+        }
+    }
+    tap.stop()
+}
+
+/// Hears what an output plays.
+struct Tap {
+    device: String,
+    client: IAudioClient,
+    cap: IAudioCaptureClient,
+    channels: usize,
+    rate: f32,
+}
+impl Tap {
+    /// `None`: this output plays in a way nobody here understands.
+    fn open(e: &IMMDeviceEnumerator, app: &str) -> Result<Option<Tap>> {
+        unsafe {
+            let d = output_of(e, app)?;
+            let client: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
+            let f = client.GetMixFormat()?;
+            let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
+            let r = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
+            CoTaskMemFree(Some(f as _));
+            r?;
+            // The shared mix is always 32-bit float.
+            if bits != 32 || channels == 0 {
+                return Ok(None);
+            }
+            let cap = client.GetService()?;
+            client.Start()?;
+            Ok(Some(Tap { device: take(d.GetId()?), client, cap, channels, rate }))
+        }
+    }
+    /// Hands over what has come since the last time, one sample of every channel at a time, or `None` for silence.
+    /// Returns whether there was any sound.
+    fn drain(&self, mut f: impl FnMut(Option<&[f32]>)) -> Result<bool> {
+        let mut any = false;
+        unsafe {
+            while self.cap.GetNextPacketSize()? > 0 {
+                let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
+                self.cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null() {
+                    (0..n).for_each(|_| f(None));
+                } else {
+                    std::slice::from_raw_parts(p as *const f32, n as usize * self.channels).chunks_exact(self.channels).for_each(|s| f(Some(s)));
+                    any |= n > 0;
+                }
+                self.cap.ReleaseBuffer(n)?;
+            }
+        }
+        Ok(any)
+    }
+    fn stop(&self) -> Result<()> {
+        unsafe { self.client.Stop() }
+    }
+}
+
 /// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
 /// or the loudest one if the usual one is silent.
 fn output_of(e: &IMMDeviceEnumerator, app: &str) -> Result<IMMDevice> {
@@ -511,84 +619,60 @@ fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, 
 const N: usize = 1024;
 const SHAPE_EVERY: Duration = Duration::from_millis(16);
 fn capture(me: u32, app: &str, post: &Post<Levels>, flat: &mut bool, mut ear: Option<&mut Ear>) -> Result<()> {
-    unsafe {
-        let e = enumerator()?;
-        let d = output_of(&e, app)?;
-        let here = take(d.GetId()?);
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
-        let f = c.GetMixFormat()?;
-        let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
-        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
-        CoTaskMemFree(Some(f as _));
-        r?;
-        // The shared mix is always 32-bit float.
-        if bits != 32 || channels == 0 {
-            return Ok(());
+    let e = enumerator()?;
+    let Some(tap) = Tap::open(&e, app)? else { return Ok(()) };
+    let mut ring = vec![0f32; N];
+    let mut at = 0;
+    let mut dance = Dance::default();
+    let (mut looked, mut heard, mut still) = (Instant::now(), Instant::now(), 0u32);
+    let elsewhere = || -> Result<bool> { Ok(take(unsafe { output_of(&e, app)?.GetId()? }) != tap.device) };
+    while LISTENING.load(Relaxed) == me {
+        std::thread::sleep(if ear.is_some() { SHAPE_EVERY } else { Duration::from_millis(33) });
+        if LISTENING.load(Relaxed) != me {
+            break;
         }
-        let cap: IAudioCaptureClient = c.GetService()?;
-        c.Start()?;
-        let mut ring = vec![0f32; N];
-        let mut at = 0;
-        let mut dance = Dance::default();
-        let (mut looked, mut heard, mut still) = (Instant::now(), Instant::now(), 0u32);
-        while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(if ear.is_some() { SHAPE_EVERY } else { Duration::from_millis(33) });
-            if LISTENING.load(Relaxed) != me {
-                break;
-            }
-            let mut any = false;
-            while cap.GetNextPacketSize()? > 0 {
-                let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
-                cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
-                for i in 0..n as usize {
-                    if let Some(ear) = &mut ear {
-                        // A single channel is on both sides.
-                        let side = |k: usize| if silent { 0.0 } else { *(p as *const f32).add(i * channels + k.min(channels - 1)) };
-                        ear.push(side(0), side(1));
-                        continue;
-                    }
-                    let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
-                    ring[at] = s;
-                    at = (at + 1) % N;
-                }
-                any |= n > 0 && !silent;
-                cap.ReleaseBuffer(n)?;
-            }
+        let any = tap.drain(|frame| {
             if let Some(ear) = &mut ear {
-                let now = Instant::now();
-                if any {
-                    heard = now;
-                }
-                // Sound comes in pieces, and now and then there is none between two looks.
-                let on = now - heard < Duration::from_millis(60);
-                match ear.hear(on.then_some(rate), (now - looked).as_secs_f32()) {
-                    Some(_) if LISTENING.load(Relaxed) != me => break,
-                    Some(d) => {
-                        still = 0;
-                        post(Levels::Shape(d));
-                    }
-                    None => still += 1,
-                }
-                looked = now;
-                if still > 0 && still % 120 == 0 && take(output_of(&e, app)?.GetId()?) != here {
-                    break;
-                }
-                continue;
+                // A single channel is on both sides.
+                let side = |k: usize| frame.map_or(0.0, |f| f[k.min(f.len() - 1)]);
+                return ear.push(side(0), side(1));
             }
-            if let Some(levels) = dance.step(if any { bands(&ring, at, rate) } else { [SILENCE; BANDS] }) {
-                if LISTENING.load(Relaxed) == me {
-                    *flat = levels == [0.0; BANDS];
-                    post(Levels::Bars(levels));
-                }
+            ring[at] = frame.map_or(0.0, |f| f.iter().sum::<f32>() / f.len() as f32);
+            at = (at + 1) % N;
+        })?;
+        if let Some(ear) = &mut ear {
+            let now = Instant::now();
+            if any {
+                heard = now;
             }
-            // Nothing to hear for two seconds: is it playing somewhere else by now?
-            if dance.quiet > 0 && dance.quiet % 60 == 0 && take(output_of(&e, app)?.GetId()?) != here {
+            // Sound comes in pieces, and now and then there is none between two looks.
+            let on = now - heard < Duration::from_millis(60);
+            match ear.hear(on.then_some(tap.rate), (now - looked).as_secs_f32()) {
+                Some(_) if LISTENING.load(Relaxed) != me => break,
+                Some(d) => {
+                    still = 0;
+                    post(Levels::Shape(d));
+                }
+                None => still += 1,
+            }
+            looked = now;
+            if still > 0 && still % 120 == 0 && elsewhere()? {
                 break;
             }
+            continue;
         }
-        c.Stop()
+        if let Some(levels) = dance.step(if any { bands(&ring, at, tap.rate) } else { [SILENCE; BANDS] }) {
+            if LISTENING.load(Relaxed) == me {
+                *flat = levels == [0.0; BANDS];
+                post(Levels::Bars(levels));
+            }
+        }
+        // Nothing to hear for two seconds: is it playing somewhere else by now?
+        if dance.quiet > 0 && dance.quiet % 60 == 0 && elsewhere()? {
+            break;
+        }
     }
+    tap.stop()
 }
 
 const SILENCE: f32 = -120.0;

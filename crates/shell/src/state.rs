@@ -2,11 +2,12 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island, Meter};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::meters::Readings;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -380,6 +381,11 @@ pub struct State {
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
+    /// The dark, middle and light colours of the cover.
+    pub hues: Option<[Color; 3]>,
+    pub readings: Box<Readings>,
+    /// The meter that is being dragged, and the one whose place it would take.
+    pub meter_drag: Option<(Meter, Option<Meter>)>,
     pub sound: os::audio::Sound,
     pub mixer: bool,
     /// Whose outputs are listed in Home: a program, or the usual one when empty.
@@ -472,6 +478,9 @@ impl State {
             players: vec![],
             cover: None,
             levels: Default::default(),
+            hues: None,
+            readings: Default::default(),
+            meter_drag: None,
             sound: Default::default(),
             mixer: false,
             outputs: None,

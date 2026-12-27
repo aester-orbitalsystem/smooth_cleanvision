@@ -713,6 +713,11 @@ impl Overlay {
             s.page.levels(v, time);
         }
     }
+    /// There are new numbers for the meters, if any are in sight.
+    pub fn readings(&self, st: &State, motion: Motion) -> Result<()> {
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        self.bar.iter().map(|b| &b.1).chain(&self.pop).try_for_each(|s| s.page.readings(&cx))
+    }
     pub fn has_wave(&self) -> bool {
         self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
     }

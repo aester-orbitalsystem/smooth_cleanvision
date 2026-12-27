@@ -314,38 +314,70 @@ impl<'a> Painter<'a> {
         self.arc(x, y, radius, width, 0.0, 1.0, track);
         self.arc(x, y, radius, width, 0.0, value.clamp(0.0, 1.0), col);
     }
-    /// A smooth line through `values` (0..=1, left to right), optionally with a soft fill below.
-    pub fn chart(&self, a: Rect, values: &[f32], width: f32, col: Color, fill: bool) {
-        if values.len() < 2 {
-            return;
-        }
-        let step = a.w / (values.len() - 1) as f32;
+    /// The outline of a smooth line through `values` (0..=1, left to right), or of everything below it.
+    fn curve(&self, a: Rect, values: &[f32], below: bool) -> Option<ID2D1PathGeometry1> {
+        let step = a.w / values.len().checked_sub(2).map(|n| n + 1)? as f32;
         let p = |i: usize| (a.x + i as f32 * step, a.bottom() - values[i].clamp(0.0, 1.0) * a.h);
-        let curve = |s: &ID2D1GeometrySink| unsafe {
+        self.path(|s| unsafe {
+            if below {
+                s.BeginFigure(v2(a.x, a.bottom()), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(v2(p(0).0, p(0).1));
+            } else {
+                s.BeginFigure(v2(p(0).0, p(0).1), D2D1_FIGURE_BEGIN_HOLLOW);
+            }
             for i in 1..values.len() {
                 let (p0, p1) = (p(i - 1), p(i));
                 let mx = (p0.0 + p1.0) / 2.0;
                 s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(mx, p0.1), point2: v2(mx, p1.1), point3: v2(p1.0, p1.1) });
             }
-        };
-        if fill {
-            let g = self.path(|s| unsafe {
-                s.BeginFigure(v2(a.x, a.bottom()), D2D1_FIGURE_BEGIN_FILLED);
-                s.AddLine(v2(p(0).0, p(0).1));
-                curve(s);
+            if below {
                 s.AddLine(v2(a.right(), a.bottom()));
-                s.EndFigure(D2D1_FIGURE_END_CLOSED);
-            });
-            if let (Some(g), Some(b)) = (g, self.gradient(&[(0.0, col.alpha(col.a * 0.35)), (1.0, col.alpha(0.0))], (a.x, a.y), (a.x, a.bottom()))) {
+            }
+            s.EndFigure(if below { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+        })
+    }
+    /// The same line in colours that change from left to right, with this much of them below it.
+    pub fn graph(&self, a: Rect, values: &[f32], width: f32, stops: &[(f32, Color)], below: f32) {
+        let Some(b) = self.gradient(stops, (a.x, a.y), (a.right(), a.y)) else { return };
+        unsafe {
+            if let Some(g) = self.curve(a, values, true) {
+                b.SetOpacity(below);
+                self.dc.FillGeometry(&g, &b, None);
+            }
+            if let Some(g) = self.curve(a, values, false) {
+                b.SetOpacity(1.0);
+                self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round);
+            }
+        }
+    }
+    /// Straight from point to point, and back to the first.
+    pub fn polygon(&self, points: &[(f32, f32)], col: Color) {
+        let Some((first, rest)) = points.split_first() else { return };
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_FILLED);
+            rest.iter().for_each(|p| s.AddLine(v2(p.0, p.1)));
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, col: Color) {
+        if let Some(b) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(from.0, from.1), v2(to.0, to.1), &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// A smooth line through `values` (0..=1, left to right), optionally with a soft fill below.
+    pub fn chart(&self, a: Rect, values: &[f32], width: f32, col: Color, fill: bool) {
+        if values.len() < 2 {
+            return;
+        }
+        if fill {
+            if let (Some(g), Some(b)) = (self.curve(a, values, true), self.gradient(&[(0.0, col.alpha(col.a * 0.35)), (1.0, col.alpha(0.0))], (a.x, a.y), (a.x, a.bottom()))) {
                 unsafe { self.dc.FillGeometry(&g, &b, None) }
             }
         }
-        let g = self.path(|s| unsafe {
-            s.BeginFigure(v2(p(0).0, p(0).1), D2D1_FIGURE_BEGIN_HOLLOW);
-            curve(s);
-            s.EndFigure(D2D1_FIGURE_END_OPEN);
-        });
-        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+        if let (Some(g), Some(b)) = (self.curve(a, values, false), self.brush(col)) {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
         }
     }
@@ -440,6 +472,12 @@ impl<'a> Painter<'a> {
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
         let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
         unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+    }
+    /// The whole image drawn as large as `a`, whatever that does to its shape.
+    pub fn image_stretched(&self, b: &Bitmap, a: Rect) {
+        if let Some(img) = self.upload(b) {
+            unsafe { self.dc.DrawBitmap(&img, Some(&r(a)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None) }
+        }
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {

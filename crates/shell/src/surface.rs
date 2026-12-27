@@ -8,7 +8,7 @@ use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Pain
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::{Edge, Waveform};
+use smooth_core::config::{Edge, Meter, Waveform};
 use smooth_core::{rect, wave, Rect};
 use smooth_motion::{Motion, Spring};
 use smooth_platform::audio::Levels;
@@ -263,6 +263,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Waveform, Music)>,
+    meters: Vec<(Meter, Rect, bool, Layer)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -292,6 +293,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            meters: vec![],
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -427,6 +429,24 @@ impl Page {
                 }
             }
         }
+        let same = self.meters.iter().map(|m| (m.0, m.1, m.2)).eq(self.out.meters.iter().copied());
+        if !same {
+            for m in std::mem::take(&mut self.meters) {
+                self.drop_part(&m.3.visual);
+            }
+            for &(m, r, large) in &self.out.meters {
+                let l = cx.gfx.layer()?;
+                let at = px(r, k);
+                l.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
+                kids.InsertAtTop(&l.visual)?;
+                self.meters.push((m, r, large, l));
+            }
+        }
+        for m in &self.meters {
+            let held = cx.st.meter_drag.is_some_and(|d| d.0 == m.0);
+            m.3.visual.SetOpacity(if held { 0.4 } else { 1.0 })?;
+        }
+        self.readings(cx)?;
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
@@ -638,6 +658,13 @@ impl Page {
             }
             _ => Ok(()),
         };
+    }
+    /// Paint the meters anew. They are on a layer each, so nothing else is touched.
+    pub fn readings(&self, cx: &Cx) -> Result<()> {
+        for (m, r, large, l) in &self.meters {
+            l.paint(r.w, r.h, cx.scale, |p| views::meters::live(p, cx.st, *m, *large))?;
+        }
+        Ok(())
     }
     pub fn has_wave(&self) -> bool {
         self.wave.is_some()
