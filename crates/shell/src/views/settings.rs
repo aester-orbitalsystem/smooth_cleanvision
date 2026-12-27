@@ -240,6 +240,8 @@ fn rows(l: &mut List, p: Page) {
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            l.section(tr("Desktop"));
+            l.toggle(tr("Hide desktop icons"), tr("Your files stay, and the icons return when Smooth closes"), cfg.look.hide_icons, |c| c.look.hide_icons ^= true);
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));

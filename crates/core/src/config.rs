@@ -187,6 +187,8 @@ pub struct Look {
     pub marquee: bool,
     pub waveform: Waveform,
     pub album_colour: bool,
+    /// No icons on the desktop while Smooth runs.
+    pub hide_icons: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -345,6 +347,7 @@ impl Default for Look {
             marquee: true,
             waveform: Waveform::Bars,
             album_colour: true,
+            hide_icons: false,
         }
     }
 }
