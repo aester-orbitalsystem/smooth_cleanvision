@@ -162,7 +162,7 @@ pub struct Out {
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
-    /// The selection frame; it glides between places.
+    /// The selection frame; it glides between places, see `ring_glides`.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
@@ -173,6 +173,13 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+}
+
+impl Out {
+    /// Live pictures lie on top of everything of ours. A frame on its way would pass behind them and be seen in pieces.
+    pub fn ring_glides(&self) -> bool {
+        self.thumbs.is_empty()
+    }
 }
 
 pub struct Ui<'a, 'p> {

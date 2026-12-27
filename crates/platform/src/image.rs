@@ -195,8 +195,31 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         Some(p)
     }
 }
+/// Remove the thin square that Windows draws around an icon smaller than the size asked for: a line
+/// along the edge, then nothing, then the icon.
+fn unframe(p: &mut Pixels) {
+    let (w, h) = (p.w as usize, p.h as usize);
+    let edge = |i: usize| (i % w).min(i / w).min(w - 1 - i % w).min(h - 1 - i / w);
+    // How many pixels each ring has, and how many of them can be seen.
+    let mut rings = vec![(0usize, 0usize); w.min(h).div_ceil(2)];
+    for (i, q) in p.bgra.as_chunks::<4>().0.iter().enumerate() {
+        let r = &mut rings[edge(i)];
+        *r = (r.0 + 1, r.1 + (q[3] > 12) as usize);
+    }
+    // The corners may be missing.
+    let line = rings.iter().take_while(|(all, on)| on + 4 >= *all).count();
+    let framed = line > 0 && line <= w.min(h) / 16 && rings[line].1 == 0 && rings[line..].iter().any(|r| r.1 > 0);
+    if framed {
+        for (i, q) in p.bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if edge(i) < line {
+                *q = [0; 4];
+            }
+        }
+    }
+}
 /// Trim transparent margins, so icons from different sources end up the same size.
-pub fn trim(p: Pixels) -> Pixels {
+pub fn trim(mut p: Pixels) -> Pixels {
+    unframe(&mut p);
     let (w, h) = (p.w as usize, p.h as usize);
     let on = |x: usize, y: usize| p.bgra[(y * w + x) * 4 + 3] > 12;
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
@@ -244,6 +267,37 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    /// An icon with a square outline at the edge, `gap` empty pixels and then the drawing.
+    fn framed(line: usize, gap: usize, alpha: u8) -> Pixels {
+        let mut p = Pixels { w: 64, h: 64, bgra: vec![0; 64 * 64 * 4] };
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let edge = x.min(y).min(63 - x).min(63 - y);
+                if edge < line {
+                    p.bgra[(y * 64 + x) * 4..][..4].copy_from_slice(&[170, 170, 170, alpha]);
+                } else if edge >= line + gap {
+                    p.bgra[(y * 64 + x) * 4 + 3] = 255;
+                }
+            }
+        }
+        p
+    }
+    #[test]
+    fn trimming_removes_the_frame_of_a_small_icon() {
+        for (line, alpha) in [(1, 26), (1, 255), (2, 255)] {
+            let t = trim(framed(line, 10, alpha));
+            assert_eq!((t.w, t.h), (64 - 2 * (line as u32 + 10), 64 - 2 * (line as u32 + 10)));
+            assert!(t.bgra.as_chunks::<4>().0.iter().all(|q| *q == [0, 0, 0, 255]), "only the drawing is left");
+        }
+    }
+    #[test]
+    fn trimming_keeps_borders_that_belong_to_the_drawing() {
+        // One without a gap, one too thick for a frame, and nothing but a frame.
+        for (line, gap) in [(1, 0), (8, 6), (1, 40)] {
+            let p = framed(line, gap, 255);
+            assert_eq!(trim(p.clone()), p);
+        }
     }
     #[test]
     fn blur_keeps_brightness() {
