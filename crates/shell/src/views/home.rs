@@ -1,5 +1,5 @@
-//! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+//! The pill's main panel: music, and the sound of every program. The other sections are off in this fork.
+use super::bar::{greeting, music_color, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
@@ -11,6 +11,11 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// A line of the mixer, and an output to choose below it.
+const LINE: f32 = 32.0;
+const OUTPUT: f32 = 34.0;
+/// How many programs are in sight; the rest scrolls.
+const LINES: usize = 6;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -44,6 +49,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.media && st.track.is_some() {
         y += 116.0 + 10.0;
     }
+    y += main_height(st) + programs_height(st).0 + 10.0;
     if h.timer {
         y += 52.0 + 10.0;
     }
@@ -52,6 +58,8 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     }
     if h.calendar {
         y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+    } else {
+        y += PAD - 10.0;
     }
     (W, y.min(ctx.h - 24.0))
 }
@@ -82,6 +90,13 @@ pub fn draw(ui: &mut Ui) {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
+    usual_output(ui, a.cut_top(main_height(st)));
+    let (seen, all) = programs_height(st);
+    let list = a.cut_top(seen.min(a.h));
+    if all > 0.0 && tab(st).is_none() {
+        ui.out.body = Some((list, all));
+    }
+    a.cut_top(10.0);
     if h.timer {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
@@ -223,6 +238,127 @@ pub(super) fn transport_keys(
     }
 }
 
+/// The volume of everything, and below it the outputs while they are asked for.
+fn main_height(st: &State) -> f32 {
+    LINE + if st.outputs.as_deref() == Some("") { st.sound.devices.len() as f32 * OUTPUT } else { 0.0 }
+}
+/// The program whose outputs are listed: all of them, and "like the others".
+fn choices(st: &State) -> f32 {
+    let on = st.sound.sessions.iter().any(|s| !s.exe.is_empty() && st.outputs.as_ref() == Some(&s.exe));
+    if on {
+        (st.sound.devices.len() + 1) as f32 * OUTPUT
+    } else {
+        0.0
+    }
+}
+/// How much of the programs is in sight, and how tall they are.
+fn programs_height(st: &State) -> (f32, f32) {
+    let n = st.sound.sessions.len();
+    // What is being chosen from may take the place of some lines, but there is always room to see a few.
+    let extra = choices(st);
+    (n.min(LINES) as f32 * LINE + extra.min(4.0 * OUTPUT), n as f32 * LINE + extra)
+}
+
+/// One line of the mixer, in the same columns for all: picture, name, slider, value, output.
+struct Line {
+    pic: Rect,
+    name: Rect,
+    bar: Rect,
+    value: Rect,
+    out: Rect,
+}
+impl Line {
+    fn new(mut r: Rect) -> Line {
+        let pic = r.cut_left(28.0).center(22.0, 22.0);
+        r.cut_left(8.0);
+        let name = r.cut_left(116.0);
+        r.cut_left(10.0);
+        let out = r.cut_right(30.0).center(28.0, 28.0);
+        let value = r.cut_right(44.0);
+        Line { pic, name, bar: rect(r.x, r.cy() - 9.0, r.w, 18.0), value, out }
+    }
+}
+fn thin(ui: &mut Ui, r: Rect, v: f32, label: &str, slide: Slide) {
+    let c = ui.c;
+    let bar = rect(r.x, r.cy() - 2.0, r.w, 4.0);
+    ui.p.fill(bar, 2.0, c.track);
+    ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.text);
+    ui.p.circle(bar.x + 5.0 + (bar.w - 10.0) * v, bar.cy(), 5.0, c.text);
+    let s = ui.spot(r, label, 0.0, Act::Slide(slide));
+    s.role = Role::Slider;
+    s.glow = None;
+    s.value = v;
+}
+fn output_glyph(d: Option<&smooth_platform::audio::Device>) -> char {
+    if d.is_some_and(|d| d.headphones) {
+        g::HEADPHONES
+    } else {
+        g::SPEAKER
+    }
+}
+
+fn usual_output(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let l = Line::new(a.cut_top(LINE));
+    let now = st.sound.devices.iter().find(|d| d.id == st.sound.device);
+    let name = now.map_or(tr("No output"), |d| &d.name);
+    ui.p.icon(volume_glyph(st), l.pic, 16.0, c.text);
+    ui.spot(l.pic, if st.sound.muted { tr("Unmute") } else { tr("Mute") }, 9.0, Act::Mute).role = Role::Toggle(st.sound.muted);
+    ui.text(name, l.name, 12.5, 600, c.text);
+    let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+    thin(ui, l.bar, v, tr("Volume"), Slide::Volume);
+    ui.right(&percent(v), l.value, 11.5, 400, c.dim);
+    if st.sound.devices.is_empty() {
+        return;
+    }
+    let open = st.outputs.as_deref() == Some("");
+    let label = format!("{}: {name}", tr("Play through"));
+    ui.spot(l.name.inset(-4.0, 3.0), &label, 8.0, Act::Outputs(String::new())).tip = Some(name.into());
+    ui.icon_button(l.out, if open { g::UP } else { g::DOWN }, &label, Act::Outputs(String::new())).role = Role::Toggle(open);
+    if open {
+        for d in &st.sound.devices {
+            super::quick::choice(ui, a.cut_top(OUTPUT).inset(0.0, 2.0), &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
+        }
+    }
+}
+
+fn programs(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for s in &st.sound.sessions {
+        let l = Line::new(a.cut_top(LINE));
+        let system = s.exe.is_empty();
+        let name = if system { tr("System sounds").to_string() } else { st.app_name(&s.exe) };
+        if system {
+            ui.p.icon(g::SPEAKER, l.pic, 15.0, c.dim);
+        } else {
+            ui.picture(&IconRef::App(s.exe.clone()), l.pic);
+        }
+        ui.spot(l.pic, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
+        ui.text(&name, l.name, 12.5, 400, if s.muted { c.faint } else { c.text });
+        let v = if s.muted { 0.0 } else { s.volume };
+        thin(ui, l.bar, v, &name, Slide::App(s.exe.clone()));
+        ui.right(&percent(v), l.value, 11.5, 400, c.dim);
+        // System sounds always follow the usual output.
+        if system || !st.sound.routes {
+            continue;
+        }
+        let own = s.output.as_ref().and_then(|id| st.sound.devices.iter().find(|d| d.id == *id));
+        let at = own.or(st.sound.devices.iter().find(|d| d.id == st.sound.device));
+        let open = st.outputs.as_ref() == Some(&s.exe);
+        ui.p.icon(output_glyph(at), l.out, 14.0, if s.output.is_some() { c.accent } else { c.faint });
+        let to = own.map_or(tr("Automatic"), |d| &d.name);
+        let b = ui.spot(l.out, &format!("{}, {name}: {to}", tr("Play through")), 14.0, Act::Outputs(s.exe.clone()));
+        b.role = Role::Toggle(open);
+        b.tip = Some(to.into());
+        if open {
+            super::quick::choice(ui, a.cut_top(OUTPUT).inset(0.0, 2.0), tr("Automatic"), s.output.is_none(), Act::Route(s.exe.clone(), None));
+            for d in &st.sound.devices {
+                super::quick::choice(ui, a.cut_top(OUTPUT).inset(0.0, 2.0), &d.name, s.output.as_ref() == Some(&d.id), Act::Route(s.exe.clone(), Some(d.id.clone())));
+            }
+        }
+    }
+}
+
 fn timer(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     ui.card(r);
@@ -280,8 +416,8 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let Some(t) = tab(st) else { return };
     let mut a = ui.p.area();
+    let Some(t) = tab(st) else { return programs(ui, a) };
     let h = row_height(t);
     match t {
         Tab::Stash => {
@@ -428,4 +564,37 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_platform::audio::{Device, Session};
+
+    fn state(programs: usize) -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.sound.devices = ["a", "b"].map(|id| Device { id: id.into(), name: id.into(), headphones: false }).into();
+        st.sound.sessions = (0..programs).map(|i| Session { exe: if i == 0 { String::new() } else { format!("{i}.exe") }, volume: 0.5, muted: false, playing: true, output: None }).collect();
+        st
+    }
+    #[test]
+    fn the_mixer_takes_a_line_for_each_program_and_then_scrolls() {
+        assert_eq!(programs_height(&state(0)), (0.0, 0.0));
+        assert_eq!(programs_height(&state(3)), (3.0 * LINE, 3.0 * LINE));
+        assert_eq!(programs_height(&state(20)), (LINES as f32 * LINE, 20.0 * LINE));
+    }
+    #[test]
+    fn outputs_make_room_only_where_they_are_asked_for() {
+        let mut st = state(3);
+        assert_eq!(main_height(&st), LINE);
+        st.outputs = Some(String::new());
+        // The usual output, and not the system sounds, which have no name either.
+        assert_eq!((main_height(&st), choices(&st)), (LINE + 2.0 * OUTPUT, 0.0));
+        st.outputs = Some("1.exe".into());
+        assert_eq!((main_height(&st), choices(&st)), (LINE, 3.0 * OUTPUT));
+        // A program that has ended takes its list along.
+        st.outputs = Some("gone.exe".into());
+        assert_eq!(choices(&st), 0.0);
+    }
 }

@@ -1691,8 +1691,8 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
-        self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        (self.st.mixer, self.st.outputs) = (false, None);
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home);
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
