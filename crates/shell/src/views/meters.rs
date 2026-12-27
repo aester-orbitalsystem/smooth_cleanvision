@@ -7,7 +7,7 @@ use smooth_compose::{Align, Bitmap, Painter};
 use smooth_core::color::{between, Color};
 use smooth_core::config::Meter;
 use smooth_core::i18n::tr;
-use smooth_core::meters::{note, place, COLUMNS, FLOOR, ROWS};
+use smooth_core::meters::{place, COLUMNS, FLOOR, ROWS};
 use smooth_core::wave;
 use smooth_core::{rect, Rect};
 
@@ -31,7 +31,7 @@ pub fn name(m: Meter) -> &'static str {
 }
 pub fn about(m: Meter) -> &'static str {
     match m {
-        Meter::Spectrum => tr("From bass to treble, with the strongest note"),
+        Meter::Spectrum => tr("From bass to treble"),
         Meter::Wave => tr("How loud the last 5 seconds were"),
         Meter::Stereo => tr("Where sounds are between left and right"),
         Meter::Loudness => tr("How loud it seems, in LUFS, and both sides"),
@@ -133,9 +133,6 @@ pub fn live(p: &Painter, st: &State, m: Meter, large: bool) {
         Meter::Spectrum => {
             let stops: Vec<_> = (0..=8).map(|i| i as f32 / 8.0).map(|t| (t, between(&hues, t))).collect();
             p.graph(graph(a, large), &r.spectrum, 1.6, &stops, 0.42);
-            if let Some(hz) = r.tone.filter(|_| large) {
-                text(&format!("{} · {hz:.0} Hz", note(hz)), rect(a.right() - 130.0, 5.0, 120.0, 16.0), 11.0, 400, c.dim, Align::Right);
-            }
         }
         Meter::Wave => {
             let g = a.inset(10.0, if large { 12.0 } else { 9.0 });

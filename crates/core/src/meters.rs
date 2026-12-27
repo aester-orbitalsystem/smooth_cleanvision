@@ -21,8 +21,6 @@ pub const FLOOR: f32 = -100.0;
 pub struct Readings {
     /// 0–1, from low to high.
     pub spectrum: [f32; POINTS],
-    /// The strongest tone, in Hz.
-    pub tone: Option<f32>,
     pub zones: [Zone; ZONES],
     /// The peak of the left and right side now and a moment ago, in dB below the loudest there can be.
     pub peak: [f32; 2],
@@ -41,7 +39,6 @@ impl Default for Readings {
     fn default() -> Readings {
         Readings {
             spectrum: [0.0; POINTS],
-            tone: None,
             zones: Default::default(),
             peak: [FLOOR; 2],
             held: [FLOOR; 2],
@@ -57,12 +54,6 @@ impl Default for Readings {
 /// Where a tone is on the spectrum, 0–1.
 pub fn place(hz: f32) -> f32 {
     (hz / LOW).ln() / (HIGH / LOW).ln()
-}
-/// The key of a piano that is closest: `A4`.
-pub fn note(hz: f32) -> String {
-    let n = (69.0 + 12.0 * (hz / 440.0).log2()).round() as i32;
-    let name = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][n.rem_euclid(12) as usize];
-    format!("{name}{}", n.div_euclid(12) - 1)
 }
 
 /// Samples looked at in one go: enough to tell the notes of a bass apart.
@@ -199,7 +190,7 @@ impl Meters {
             return None;
         }
         let near = |now: f32, to: f32, up: f32, down: f32| now + (to - now) * (1.0 - (-dt * if to > now { up } else { down }).exp());
-        let (want, tone) = if quiet { ([0.0; POINTS], None) } else { self.tones() };
+        let want = if quiet { [0.0; POINTS] } else { self.tones() };
         let o = &mut self.out;
         for (v, w) in o.spectrum.iter_mut().zip(want) {
             *v = near(*v, w, 16.0, 5.0);
@@ -217,7 +208,7 @@ impl Meters {
         self.read -= dt;
         if self.read <= 0.0 {
             self.read = READ;
-            (o.loudness, o.tone) = (loudness, tone);
+            o.loudness = loudness;
         }
         while self.from != o.at {
             o.past[self.from] = std::array::from_fn(|i| (o.spectrum[i * POINTS / ROWS] * 255.0) as u8);
@@ -225,13 +216,13 @@ impl Meters {
         }
         self.resting = quiet && o.spectrum.iter().all(|v| *v < 0.004) && o.held.iter().all(|v| *v < -60.0) && o.zones.iter().all(|z| z.level == 0.0);
         if self.resting {
-            (o.spectrum, o.zones, o.tone) = ([0.0; POINTS], Default::default(), None);
+            (o.spectrum, o.zones) = ([0.0; POINTS], Default::default());
             (o.peak, o.held, o.loudness, o.needle) = ([FLOOR; 2], [FLOOR; 2], FLOOR, FLOOR);
         }
         Some(o)
     }
-    /// The spectrum as it is right now, and its strongest tone.
-    fn tones(&self) -> ([f32; POINTS], Option<f32>) {
+    /// The spectrum as it is right now.
+    fn tones(&self) -> [f32; POINTS] {
         // Both sides at once: one is the real part, the other the imaginary one, and they are told apart afterwards.
         let hann = |i: usize| 0.5 - 0.5 * (TAU * i as f32 / N as f32).cos();
         let (mut re, mut im): (Vec<f32>, Vec<f32>) = (0..N).map(|i| (self.ring[(self.at + i) % N], hann(i))).map(|((l, r), w)| (l * w, r * w)).unzip();
@@ -264,15 +255,7 @@ impl Meters {
             let sharp = shown;
             shown = std::array::from_fn(|i| (sharp[i.saturating_sub(1)] + 2.0 * sharp[i] + sharp[(i + 1).min(POINTS - 1)]) / 4.0);
         }
-        let within = (30.0 / bin).ceil() as usize..((5000.0 / bin) as usize).min(N / 2 - 1);
-        let tilted = |k: usize| power[k] * k as f32;
-        let tone = within.max_by(|a, b| tilted(*a).total_cmp(&tilted(*b))).filter(|k| db(power[*k].sqrt()) > -60.0).map(|k| {
-            // The top lies between the bins, where a curve through the three highest says.
-            let [a, b, c] = [k - 1, k, k + 1].map(|k| (power[k] + 1e-12).ln());
-            let off = a - 2.0 * b + c;
-            (k as f32 + if off < 0.0 { 0.5 * (a - c) / off } else { 0.0 }) * bin
-        });
-        (shown, tone)
+        shown
     }
 }
 fn db(v: f32) -> f32 {
@@ -320,12 +303,9 @@ mod tests {
         assert!(r.held[0] >= r.peak[0]);
     }
     #[test]
-    fn a_tone_is_where_it_belongs_and_has_its_name() {
-        for (hz, name) in [(55.0, "A1"), (440.0, "A4"), (1046.5, "C6"), (4186.0, "C8")] {
+    fn a_tone_is_where_it_belongs() {
+        for hz in [55.0, 440.0, 1046.5, 4186.0] {
             let r = hear(&mut Meters::new(RATE), 1.0, |t| (0.3 * tone(hz, t), 0.3 * tone(hz, t)));
-            let heard = r.tone.unwrap();
-            assert!((heard / hz - 1.0).abs() < 0.01, "{heard} instead of {hz}");
-            assert_eq!(note(heard), name);
             let top = (0..POINTS).max_by(|a, b| r.spectrum[*a].total_cmp(&r.spectrum[*b])).unwrap();
             assert!((top as f32 / (POINTS - 1) as f32 - place(hz)).abs() < 0.03, "{hz} Hz is at {top}");
         }
