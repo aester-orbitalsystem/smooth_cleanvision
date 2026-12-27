@@ -74,6 +74,10 @@ For the same reason a spring from a value to the same value is not started at al
 
 If Windows is set to show no animations, values jump and only short fades remain.
 
+What dances to the music has two ways to move. The five bars are moved by the compositor. The other shapes (`core/wave.rs`) change their
+outline, so they are painted anew some 60 times a second, but only while music plays and the pill shows it; when it stops they come to rest and
+nothing runs. `core` hears both channels and works out how much of each pixel is covered. The colour is put on afterwards and comes from the same place for all of them.
+
 ## Painting
 
 A view is a function `fn(&mut Ui)`. It draws itself and, in the same pass, records what it is made of: clickable spots with their action and

@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme, Waveform};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -19,9 +19,11 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
+use smooth_core::wave::Detail;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::audio::Levels;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -204,7 +206,7 @@ pub struct App {
     pub game: bool,
     visible: bool,
     /// The player whose sound moves the bars.
-    listening: Option<String>,
+    listening: Option<(String, bool)>,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -527,17 +529,22 @@ impl App {
             self.at(Tick::Pill, t);
         }
         let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
-        let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
+        let shape = self.st.cfg.look.waveform != Waveform::Bars;
+        let player = self.st.track.as_ref().filter(|_| dance).map(|t| (t.app.clone(), shape));
         if player != self.listening {
             self.listening = player.clone();
-            if let Some(app) = player {
-                audio::listen(app, self.link.post(Msg::Levels));
+            if let Some((app, shape)) = player {
+                audio::listen(app, shape, self.link.post(Msg::Levels));
             } else {
                 audio::stop_listening();
                 self.st.levels = [0.0; os::audio::BANDS];
                 let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
                 for s in &self.screens {
-                    s.levels(&[0.0; 5], time);
+                    s.levels(&Levels::Bars([0.0; 5]), time);
+                    // Otherwise it comes to rest by itself.
+                    if self.motion.reduced {
+                        s.levels(&Levels::Shape(Default::default()), time);
+                    }
                 }
             }
         }
@@ -936,13 +943,22 @@ impl App {
                 st.track = t;
                 self.dirty |= topic::MEDIA;
             }
-            Msg::Levels(v) => {
+            Msg::Levels(v @ Levels::Shape(d)) => {
+                // These still come for a moment after a pause, until the shape is at rest.
+                let flat = d.fine == Detail::default().fine;
+                if !self.motion.reduced {
+                    for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
+                        s.levels(&v, Duration::ZERO);
+                    }
+                }
+            }
+            Msg::Levels(Levels::Bars(v)) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
                 let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
                 st.levels = v;
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
+                    s.levels(&Levels::Bars(v), Duration::from_millis(60));
                 }
             }
             Msg::Sound(s) => {

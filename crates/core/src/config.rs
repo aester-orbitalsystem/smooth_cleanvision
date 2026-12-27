@@ -53,6 +53,10 @@ choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(
+    /// What dances to the music in the pill.
+    Waveform { Bars, Line, Double, Ribbon, Thin, Fan, Cloud }
+);
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
@@ -177,6 +181,7 @@ pub struct Look {
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
+    pub waveform: Waveform,
     pub album_colour: bool,
 }
 
@@ -331,6 +336,7 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
+            waveform: Waveform::Bars,
             album_colour: true,
         }
     }
