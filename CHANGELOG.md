@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+The first version of this fork. It is based on Smooth 0.6.0.
+
+### New
+
+- The home panel is now for sound: the player, the volume of each app, and the output each of them plays on. The timer, stash, to-do
+  list, notifications and calendar are no longer in it. A click on the date in the bar opens this panel too, for now.
+- Meters in the home panel show what plays: spectrum, waveform, stereo, loudness in LUFS, spectrogram and a VU meter. Choose them under
+  Settings → Home panel, and drag them in the panel to arrange them.
+- The waveform in the pill has six new shapes, two of them in stereo.
+- Desktop icons can be hidden while Smooth runs, and the selection box stays. Turn on "Hide desktop icons" under Settings → Appearance.
+
+### Better
+
+- The bar, the panels and the menus no longer have a shadow around them.
+- Windows shrink into their icon on the bar when minimized, and come back from there.
+- Win+N opens the notification centre of Windows.
+- New versions come from this fork instead of the original project.
+
+### Fixed
+
+- Some app icons no longer have a thin white square around them, and they are as large as the others.
+- The frame in Alt+Tab is on the chosen window at once.
+- The preview of a window shows the icon of its app until the picture is there.
+
 ## 0.6.0
 
 ### New

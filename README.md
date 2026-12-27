@@ -17,6 +17,32 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 <p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
 
+## What this fork changes
+
+This is a personal fork of [Smooth](https://github.com/fursonek/smooth), with a cleaner look and a panel built around sound.
+
+**A panel for sound**
+- The home panel now holds the player and the sound controls. The timer, stash, to-do list, notifications and calendar have been removed from it.
+- A compact mixer: one volume per app, a choice of output device, and a separate output for each app.
+- Live audio meters: spectrum, waveform, stereo image, LUFS level, spectrogram and VU meter. Switch each one on or off in the settings, and drag them in the panel to reorder them.
+- The meters take their colours from the album cover, from its darkest shade for the lows to its lightest for the highs.
+
+**A waveform you can choose**
+- Six new shapes for the waveform in the pill, including two stereo views. The original bars are still the default, and the colours still come from the cover.
+
+**A cleaner look**
+- No more shadows around the bar, panels and menus.
+- No more white square around some app icons in the bar, and those icons now match the size of the others.
+- An option to hide the desktop icons while keeping the selection box, drawn in the theme's accent colour.
+
+**Fixes**
+- The Alt+Tab frame goes straight to the selected window instead of sliding behind the previews.
+- Minimised windows are sent to their icon in the bar and come back from it.
+- Window previews show the app icon until the picture is ready.
+
+**Updates**
+- Updates come from this fork's releases, not from the original project.
+
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
