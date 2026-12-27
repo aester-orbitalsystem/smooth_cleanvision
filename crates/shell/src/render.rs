@@ -7,12 +7,13 @@ use smooth_compose::parts::tinted;
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island, Waveform};
+use smooth_core::config::{Agents, Config, Island, Meter, Waveform};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
+use smooth_core::meters::{Meters, Readings};
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{Picture, Sort, StashKind};
@@ -59,6 +60,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
                     let tint = smooth_core::color::accent(&p.rgba());
+                    st.hues = smooth_core::color::hues(&p.rgba());
                     st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
                 }
                 st
@@ -97,6 +99,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "home-outputs" => {
             st.sound.sessions[1].output = Some("b".into());
             st.outputs = Some(st.sound.sessions[1].exe.clone());
+            What::Home
+        }
+        "home-meters" => {
+            st.cfg.home.meter_order = Meter::ALL.to_vec();
             What::Home
         }
         "month" => {
@@ -391,6 +397,30 @@ fn playing() -> Detail {
     Detail { fine: std::array::from_fn(|i| 0.3 + 0.25 * (i as f32 * 1.7).sin() - 0.006 * i as f32), zones: [zone(0.6, 0.08, 0.0), zone(0.45, 0.45, 0.05), zone(0.35, 0.8, -0.05)], time: 3.0 }
 }
 
+/// Some seconds of a made-up song, measured like a real one.
+fn measured() -> Readings {
+    use std::f32::consts::TAU;
+    let mut m = Meters::new(48000.0);
+    let mut seed = 1u32;
+    for i in 0..48000 * 6 {
+        let t = i as f32 / 48000.0;
+        let mut hiss = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        let (beat, half) = (t % 0.6, (t + 0.3) % 0.6);
+        let kick = 0.5 * (TAU * (48.0 * beat - 3.0 * (-beat * 26.0).exp())).sin() * (-beat * 7.0).exp();
+        let bass = 0.16 * (1..4).map(|k| (TAU * 55.0 * k as f32 * t).sin() / k as f32).sum::<f32>();
+        let chord = |off: f32| 0.04 * [220.0, 261.6, 329.6, 392.0].iter().flat_map(|f| (1..6).map(move |k| (TAU * f * off * k as f32 * t + k as f32).sin() / k as f32)).sum::<f32>();
+        let mut hat = || 0.1 * hiss() * (-half * 24.0).exp();
+        m.push(kick + bass + chord(1.002) + hat(), kick + bass + chord(0.998) + hat());
+        if i % 2400 == 2399 {
+            m.look(true, 0.05);
+        }
+    }
+    m.look(true, 1.0 / 60.0).cloned().unwrap_or_default()
+}
+
 fn new_version(newer: bool) -> Update {
     let own = Version::own();
     let item = |t: &str| Note::Item(t.into());
@@ -443,6 +473,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
             }
+        }
+        for (m, r, large) in &out.meters {
+            p.inner(*r, |p| views::meters::live(p, st, *m, *large));
         }
         if let Some((r, t, s)) = &out.marquee {
             p.text(t, *r, *s);
@@ -589,6 +622,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     let cover = Arc::new(Pixels { w: 96, h: 96, bgra: cover });
     let tint = smooth_core::color::accent(&cover.rgba());
+    st.hues = smooth_core::color::hues(&cover.rgba());
+    st.readings = Box::new(measured());
     st.cover = Some((cover.clone(), Bitmap::new(96, 96, cover.bgra.clone()), tint));
     st.track = Some(os::media::Track {
         app: "MSEdge".into(),

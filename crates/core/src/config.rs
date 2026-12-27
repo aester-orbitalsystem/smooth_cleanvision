@@ -57,6 +57,10 @@ choice!(
     /// What dances to the music in the pill.
     Waveform { Bars, Line, Double, Ribbon, Thin, Fan, Cloud }
 );
+choice!(
+    /// What the home panel can tell about the sound.
+    Meter { Spectrum, Wave, Stereo, Loudness, Spectrogram, Needle }
+);
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
@@ -242,6 +246,9 @@ pub struct Home {
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    /// Whether there are any meters, and which ones in what order. The first is the large one.
+    pub meters: bool,
+    pub meter_order: Vec<Meter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -367,7 +374,17 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
+        Self {
+            media: true,
+            timer: false,
+            stash: false,
+            todo: false,
+            notifications: false,
+            calendar: false,
+            focus_minutes: 25,
+            meters: true,
+            meter_order: vec![Meter::Spectrum, Meter::Wave, Meter::Stereo, Meter::Loudness],
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -468,7 +485,15 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         // In this fork the home panel is for sound. Files from before still ask for the other sections.
-        self.home = Home { media: self.home.media, focus_minutes: self.home.focus_minutes.clamp(1, 240), ..Home::default() };
+        let mut seen = vec![];
+        self.home.meter_order.retain(|m| {
+            !seen.contains(m) && {
+                seen.push(*m);
+                true
+            }
+        });
+        self.home =
+            Home { media: self.home.media, focus_minutes: self.home.focus_minutes.clamp(1, 240), meters: self.home.meters, meter_order: std::mem::take(&mut self.home.meter_order), ..Home::default() };
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -495,6 +520,18 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn meters_keep_their_order_and_none_is_there_twice() {
+        use Meter::*;
+        assert_eq!(Config::parse("[home]\nmedia = false").home.meter_order, [Spectrum, Wave, Stereo, Loudness]);
+        let c = Config::parse("[home]\nmeters = false\nmeter_order = [\"needle\", \"wave\", \"needle\"]");
+        assert!(!c.home.meters);
+        assert_eq!(c.home.meter_order, [Needle, Wave]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        // Switching all of them off is a choice too.
+        assert!(Config::parse("[home]\nmeter_order = []").home.meter_order.is_empty());
     }
 
     #[test]

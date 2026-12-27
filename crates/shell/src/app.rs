@@ -207,6 +207,8 @@ pub struct App {
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<(String, bool)>,
+    /// The player the meters listen to; empty for whatever plays.
+    measuring: Option<String>,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -315,6 +317,7 @@ impl App {
             game: false,
             visible: true,
             listening: None,
+            measuring: None,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -539,6 +542,16 @@ impl App {
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
+        }
+        let meters = home && self.visible && self.st.cfg.home.meters && !self.st.cfg.home.meter_order.is_empty();
+        let player = meters.then(|| self.st.track.as_ref().map_or(String::new(), |t| t.app.clone()));
+        if player != self.measuring {
+            self.measuring = player.clone();
+            *self.st.readings = Default::default();
+            match player {
+                Some(app) => audio::measure(app, self.link.post(Msg::Readings)),
+                None => audio::stop_measuring(),
+            }
         }
         let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
         let shape = self.st.cfg.look.waveform != Waveform::Bars;
@@ -946,11 +959,13 @@ impl App {
                 match new {
                     Some(p) => {
                         if !st.cover.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) {
-                            let tint = smooth_core::color::accent(&p.rgba());
+                            let rgba = p.rgba();
+                            let tint = smooth_core::color::accent(&rgba);
+                            st.hues = smooth_core::color::hues(&rgba);
                             st.cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), tint));
                         }
                     }
-                    None => st.cover = None,
+                    None => (st.cover, st.hues) = (None, None),
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
@@ -971,6 +986,17 @@ impl App {
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
                     s.levels(&Levels::Bars(v), Duration::from_millis(60));
+                }
+            }
+            Msg::Readings(r) => {
+                // One may still be on its way after the panel has closed.
+                if self.measuring.is_some() {
+                    st.readings = r;
+                    for s in &self.screens {
+                        if s.readings(&self.st, self.motion).is_err() {
+                            self.dirty |= topic::MEDIA;
+                        }
+                    }
                 }
             }
             Msg::Sound(s) => {
@@ -1304,6 +1330,7 @@ impl App {
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
+        self.st.meter_drag = None;
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -2246,6 +2273,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        audio::stop_measuring();
         keys::stop();
         tray::stop();
         self.screens.clear();

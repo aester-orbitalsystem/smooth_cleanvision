@@ -37,7 +37,9 @@ three speeds.
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
 notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel,
 which in this fork is kept for sound: a player with seeking, the volume of
-everything and of each program, and the output each of them plays on. A timer starts from the search (`timer 10`) and is paused or ended
+everything and of each program, and the output each of them plays on. Up to six meters show what plays, in the colours of
+the album cover: spectrum, waveform, stereo, loudness in LUFS, spectrogram and a VU meter. Choose them in *Settings → Home panel*
+and drag them into order in the panel. A timer starts from the search (`timer 10`) and is paused or ended
 in the pill. Files dropped on the pill join the clipboard list.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.

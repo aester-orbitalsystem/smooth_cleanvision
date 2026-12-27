@@ -303,6 +303,16 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            l.section(tr("Sound meters"));
+            l.toggle(tr("Sound meters"), tr("In the panel, while it is open and something plays"), cfg.home.meters, |c| c.home.meters ^= true);
+            if cfg.home.meters {
+                for m in Meter::ALL.iter().copied() {
+                    let on = cfg.home.meter_order.contains(&m);
+                    let set = move |c: &mut Config| if on { c.home.meter_order.retain(|x| *x != m) } else { c.home.meter_order.push(m) };
+                    l.switch(super::meters::name(m), super::meters::about(m), on, Act::Set(Rc::new(set)));
+                }
+                l.note(tr("Drag them in the panel to arrange them. The first one is the large one."));
+            }
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }

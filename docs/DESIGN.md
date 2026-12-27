@@ -78,6 +78,10 @@ What dances to the music has two ways to move. The five bars are moved by the co
 outline, so they are painted anew some 60 times a second, but only while music plays and the pill shows it; when it stops they come to rest and
 nothing runs. `core` hears both channels and works out how much of each pixel is covered. The colour is put on afterwards and comes from the same place for all of them.
 
+The meters of the home panel (`core/meters.rs`, `views/meters.rs`) listen on a thread of their own, only while the panel is open, and report nothing once it is silent.
+Their tiles are part of the panel; what moves is painted on one layer for each. The past is written from left to right and then over
+again, so nothing slides by. Loudness follows ITU-R BS.1770 over the last 400 ms. Bass, middle and treble take the dark, middle and light colours of the cover.
+
 ## Painting
 
 A view is a function `fn(&mut Ui)`. It draws itself and, in the same pass, records what it is made of: clickable spots with their action and
@@ -286,7 +290,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Trying things
 
 - `smooth --try` starts beside the taskbar and takes no keys.
-- `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`, `home-outputs`,
+- `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`, `home-meters`, `home-outputs`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.

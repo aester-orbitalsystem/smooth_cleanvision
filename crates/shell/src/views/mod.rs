@@ -3,6 +3,7 @@ pub mod bar;
 pub mod clips;
 pub mod home;
 pub mod menu;
+pub mod meters;
 pub mod quick;
 pub mod settings;
 pub mod start;

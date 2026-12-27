@@ -26,6 +26,7 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels(os::audio::Levels),
+    Readings(Box<smooth_core::meters::Readings>),
     Sound(os::audio::Sound),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
