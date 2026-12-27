@@ -171,6 +171,16 @@ The bar reserves its strip as an ordinary app bar, so maximised windows end abov
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 
+## Desktop
+
+"Hide desktop icons" (`platform/desk.rs`) hides the list with the icons and leaves the window behind it, which still answers the right button.
+The setting of Windows is not touched. `icons.txt` says that the icons are ours to show again, and the same three bring them back as with the
+taskbar: the way out, the guard, `--restore`. When Explorer shows them again, they are hidden again.
+
+The selection box of Windows belongs to that list and goes with it, so `shell/lasso.rs` draws one in the accent colour. The mouse is followed with raw
+input on a thread of its own, only while the option is on and no game runs: it is told about every movement, but holds none up as a hook could. When a box
+is wanted (`core/lasso.rs`) comes from there. Its window is made for one drag, lies just above the desktop and lets the mouse through.
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle

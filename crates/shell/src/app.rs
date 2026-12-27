@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, desk, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -217,6 +217,8 @@ pub struct App {
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
+    /// The selection box on a desktop without icons.
+    lasso: Option<crate::lasso::Box>,
     pub shots: smooth_core::stash::ShotOffers,
     /// What Windows shows the volume in, and whether the pill does it instead.
     bubble: (isize, smooth_core::bubble::Bubble),
@@ -321,6 +323,7 @@ impl App {
             switch_all: vec![],
             pasting: None,
             flight: None,
+            lasso: None,
             shots: Default::default(),
             bubble: Default::default(),
             sketch: None,
@@ -610,7 +613,10 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover_again(),
+            Tick::Cover => {
+                taskbar::cover_again();
+                self.cover_icons();
+            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -1017,6 +1023,8 @@ impl App {
                 self.dirty |= topic::STATS;
             }
             Msg::Copied(c) => self.copied(c),
+            Msg::Windows(wins::Change::Icons) => self.cover_icons(),
+            Msg::Lasso(()) => self.draw_lasso(),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
@@ -1291,6 +1299,7 @@ impl App {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
                 tray::stop();
+                self.leave_desktop();
                 taskbar::give_back(Duration::ZERO);
             }
         }
@@ -1325,9 +1334,51 @@ impl App {
             keys::stop();
         }
     }
+    /// Hide the icons on the desktop and draw the selection box there, or leave both to Windows.
+    fn take_desktop(&mut self) {
+        if self.run.trial {
+            return;
+        }
+        if !self.st.cfg.look.hide_icons {
+            return self.leave_desktop();
+        }
+        self.cover_icons();
+        // A game does not show the desktop, and needs its mouse more than we do.
+        if self.game {
+            desk::stop();
+        } else {
+            desk::listen(self.link.post(Msg::Lasso));
+        }
+    }
+    fn leave_desktop(&mut self) {
+        desk::stop();
+        self.lasso = None;
+        desk::restore();
+    }
+    fn cover_icons(&self) {
+        if !self.run.trial && self.st.cfg.look.hide_icons {
+            desk::hide();
+        }
+    }
+    fn draw_lasso(&mut self) {
+        let Some(d) = desk::drawn() else {
+            self.lasso = None;
+            return;
+        };
+        if self.lasso.is_none() {
+            let (x, y) = (d.area.0, d.area.1);
+            let on = self.screens.iter().find(|s| (s.m.x..s.m.x + s.m.w).contains(&x) && (s.m.y..s.m.y + s.m.h).contains(&y));
+            let scale = on.or(self.screens.first()).map_or(1.0, |s| s.m.scale);
+            self.lasso = crate::lasso::Box::new(&self.gfx, self.st.pal.accent, scale, d.desktop).ok();
+        }
+        if let Some(l) = &self.lasso {
+            let _ = l.show(d);
+        }
+    }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         self.take_keys();
+        self.take_desktop();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && g.replace_taskbar {
@@ -2140,6 +2191,9 @@ impl App {
             self.take_over();
             self.look_around();
         }
+        if was.look.hide_icons != now.look.hide_icons {
+            self.take_desktop();
+        }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -2222,6 +2276,7 @@ impl App {
         tray::stop();
         self.screens.clear();
         if !self.run.trial {
+            self.leave_desktop();
             taskbar::give_back(Duration::from_secs(2));
         }
     }

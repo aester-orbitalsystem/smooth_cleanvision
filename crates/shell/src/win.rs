@@ -343,6 +343,22 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         Ok((id(show), id(input)))
     }
 }
+/// A window over all screens for the selection box: just above the desktop, below every program, and not there for the mouse.
+/// Returns its place as well.
+pub fn sheet(desktop: isize) -> Result<(isize, (i32, i32, i32, i32))> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let [x, y, w, h] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| GetSystemMetrics(m));
+        let look = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        let it = CreateWindowExW(look, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let _ = SetLayeredWindowAttributes(it, COLORREF(0), 255, LWA_ALPHA);
+        let _ = SetPropW(it, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        // After "show desktop" the desktop itself lies above the programs, so it is not enough to be at the bottom.
+        let above = GetWindow(hwnd(desktop), GW_HWNDPREV).unwrap_or(HWND_TOP);
+        let _ = SetWindowPos(it, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        Ok((id(it), (x, y, w, h)))
+    }
+}
 /// Move and resize a window without activating or redrawing it.
 pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
     unsafe {
