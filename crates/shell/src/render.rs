@@ -3,10 +3,11 @@
 use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
+use smooth_compose::parts::tinted;
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Island, Waveform};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -18,6 +19,7 @@ use smooth_core::stash::{Picture, Sort, StashKind};
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::{Plan, Window};
+use smooth_core::wave::{self, Detail, Zone};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -27,7 +29,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb] [waveform=ribbon]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -40,6 +42,9 @@ pub fn run(args: &[String]) -> Result<()> {
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        if let Some(w) = val("waveform").and_then(|n| Waveform::ALL.iter().find(|w| format!("{w:?}").eq_ignore_ascii_case(n))) {
+            st.cfg.look.waveform = *w;
+        }
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
@@ -212,6 +217,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
+        "menu-waveform" => What::Menu(Menu::Waveform),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
@@ -379,6 +385,12 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     Ok(())
 }
 
+/// A moment of music, for the shapes that are painted.
+fn playing() -> Detail {
+    let zone = |level, width, balance| Zone { level, width, balance };
+    Detail { fine: std::array::from_fn(|i| 0.3 + 0.25 * (i as f32 * 1.7).sin() - 0.006 * i as f32), zones: [zone(0.6, 0.08, 0.0), zone(0.45, 0.45, 0.05), zone(0.35, 0.8, -0.05)], time: 3.0 }
+}
+
 fn new_version(newer: bool) -> Update {
     let own = Version::own();
     let item = |t: &str| Note::Item(t.into());
@@ -421,7 +433,12 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         for s in &out.sprites {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
-        if let Some((r, c)) = out.wave {
+        if let Some((r, c)) = out.wave.filter(|_| st.cfg.look.waveform != Waveform::Bars) {
+            // Sharp enough for any scale.
+            let (w, h) = ((r.w * 4.0) as usize, (r.h * 4.0) as usize);
+            let cover = wave::paint(st.cfg.look.waveform, &playing(), w, h);
+            p.image_fit(&Bitmap::new(w as u32, h as u32, tinted(&cover, c)), r, 1.0);
+        } else if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);

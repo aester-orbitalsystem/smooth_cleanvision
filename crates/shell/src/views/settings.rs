@@ -177,6 +177,18 @@ macro_rules! picks {
     };
 }
 
+pub fn waveform_name(w: Waveform) -> &'static str {
+    match w {
+        Waveform::Bars => tr("Bars"),
+        Waveform::Line => tr("Wave"),
+        Waveform::Double => tr("Double wave"),
+        Waveform::Ribbon => tr("Ribbon"),
+        Waveform::Thin => tr("Thin bars"),
+        Waveform::Fan => tr("Stereo fan"),
+        Waveform::Cloud => tr("Stereo cloud"),
+    }
+}
+
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
@@ -232,6 +244,8 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
+            let widest = Waveform::ALL.iter().map(|w| l.ui.p.measure(waveform_name(*w), 13.0, 600)).fold(0.0, f32::max);
+            l.select(tr("Waveform"), tr("Moves to the music in the pill"), waveform_name(cfg.look.waveform), widest, Menu::Waveform);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
