@@ -361,7 +361,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -461,7 +461,8 @@ impl Config {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
-        self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        // In this fork the home panel is for sound. Files from before still ask for the other sections.
+        self.home = Home { media: self.home.media, focus_minutes: self.home.focus_minutes.clamp(1, 240), ..Home::default() };
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -551,6 +552,16 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn the_home_panel_is_for_sound_whatever_was_saved() {
+        let saved = "[home]\nmedia = true\ntimer = true\nstash = true\ntodo = true\nnotifications = true\ncalendar = true\nfocus_minutes = 45\n";
+        for (c, minutes) in [(Config::default(), 25), (Config::parse(""), 25), (Config::parse(saved), 45)] {
+            let h = c.home;
+            assert_eq!([h.timer, h.stash, h.todo, h.notifications, h.calendar], [false; 5]);
+            assert_eq!((h.media, h.focus_minutes), (true, minutes));
+        }
+        assert!(!Config::parse("[home]\nmedia = false").home.media);
     }
     #[test]
     fn values_are_clamped() {
