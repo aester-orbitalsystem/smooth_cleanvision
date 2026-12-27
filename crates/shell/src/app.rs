@@ -2,7 +2,7 @@
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
-use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::overlay::{in_the_middle, nest, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
@@ -481,8 +481,20 @@ impl App {
             }
         }
         self.check_focus();
+        self.nests();
         self.demand();
         crate::uia::publish(self);
+    }
+
+    /// Tell Windows where the buttons of windows are, as long as its own taskbar is not there to do so.
+    fn nests(&self) {
+        let ours = !self.run.trial && self.st.cfg.general.replace_taskbar;
+        let bars: Vec<_> = self.screens.iter().filter(|_| ours).filter_map(|s| s.app_buttons()).collect();
+        let place = |w: &wins::Win| {
+            let r = nest(self.st.owner.get(&w.hwnd).map(String::as_str), w.monitor, &bars)?;
+            Some((w.hwnd, [r.x, r.y, r.right(), r.bottom()].map(|v| v.round() as i32)))
+        };
+        win::nests(self.st.wins.iter().filter_map(place).collect());
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
