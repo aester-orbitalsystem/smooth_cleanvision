@@ -2,9 +2,10 @@
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
 use crate::util::{process_path, take};
 use crate::Post;
+use smooth_core::wave::{fft, Detail, Ear};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -431,23 +432,40 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     tx
 }
 pub const BANDS: usize = 5;
-static LISTENING: AtomicU32 = AtomicU32::new(0);
+/// Even: the number of the one that listens. Odd: nobody does any more, and the last one lets its shape come to rest.
+static LISTENING: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Levels {
+    Bars([f32; BANDS]),
+    Shape(Detail),
+}
 
 /// Listen to what `app` plays and report how much each band moves, about 30 times a second. `app` is the name the
-/// player has in the media controls.
+/// player has in the media controls. The other shapes (`shape`) are painted, not moved by the compositor, and hear both
+/// channels, about 60 times a second.
 /// Only the levels leave this function; the sound itself is thrown away.
-pub fn listen(app: String, post: Post<[f32; BANDS]>) {
-    let me = LISTENING.fetch_add(1, Relaxed) + 1;
+pub fn listen(app: String, shape: bool, post: Post<Levels>) {
+    let me = (LISTENING.load(Relaxed) | 1).wrapping_add(1);
+    LISTENING.store(me, Relaxed);
     crate::util::thread("levels", move || {
         let mut flat = true;
+        let mut ear = shape.then(Ear::default);
         while LISTENING.load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
-            let _ = capture(me, &app, &post, &mut flat);
+            let _ = capture(me, &app, &post, &mut flat, ear.as_mut());
+            if let Some(ear) = &mut ear {
+                while LISTENING.load(Relaxed) | 1 == me | 1 {
+                    let Some(d) = ear.hear(None, SHAPE_EVERY.as_secs_f32()) else { break };
+                    post(Levels::Shape(d));
+                    std::thread::sleep(SHAPE_EVERY);
+                }
+            }
             if LISTENING.load(Relaxed) != me {
                 break;
             }
             if !flat {
-                post([0.0; BANDS]);
+                post(Levels::Bars([0.0; BANDS]));
                 flat = true;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -455,7 +473,7 @@ pub fn listen(app: String, post: Post<[f32; BANDS]>) {
     });
 }
 pub fn stop_listening() {
-    LISTENING.fetch_add(1, Relaxed);
+    LISTENING.fetch_or(1, Relaxed);
 }
 
 /// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
@@ -491,7 +509,8 @@ fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, 
 }
 
 const N: usize = 1024;
-fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Result<()> {
+const SHAPE_EVERY: Duration = Duration::from_millis(16);
+fn capture(me: u32, app: &str, post: &Post<Levels>, flat: &mut bool, mut ear: Option<&mut Ear>) -> Result<()> {
     unsafe {
         let e = enumerator()?;
         let d = output_of(&e, app)?;
@@ -511,8 +530,9 @@ fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Re
         let mut ring = vec![0f32; N];
         let mut at = 0;
         let mut dance = Dance::default();
+        let (mut looked, mut heard, mut still) = (Instant::now(), Instant::now(), 0u32);
         while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_millis(33));
+            std::thread::sleep(if ear.is_some() { SHAPE_EVERY } else { Duration::from_millis(33) });
             if LISTENING.load(Relaxed) != me {
                 break;
             }
@@ -522,6 +542,12 @@ fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Re
                 cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
                 for i in 0..n as usize {
+                    if let Some(ear) = &mut ear {
+                        // A single channel is on both sides.
+                        let side = |k: usize| if silent { 0.0 } else { *(p as *const f32).add(i * channels + k.min(channels - 1)) };
+                        ear.push(side(0), side(1));
+                        continue;
+                    }
                     let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
                     ring[at] = s;
                     at = (at + 1) % N;
@@ -529,10 +555,31 @@ fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Re
                 any |= n > 0 && !silent;
                 cap.ReleaseBuffer(n)?;
             }
+            if let Some(ear) = &mut ear {
+                let now = Instant::now();
+                if any {
+                    heard = now;
+                }
+                // Sound comes in pieces, and now and then there is none between two looks.
+                let on = now - heard < Duration::from_millis(60);
+                match ear.hear(on.then_some(rate), (now - looked).as_secs_f32()) {
+                    Some(_) if LISTENING.load(Relaxed) != me => break,
+                    Some(d) => {
+                        still = 0;
+                        post(Levels::Shape(d));
+                    }
+                    None => still += 1,
+                }
+                looked = now;
+                if still > 0 && still % 120 == 0 && take(output_of(&e, app)?.GetId()?) != here {
+                    break;
+                }
+                continue;
+            }
             if let Some(levels) = dance.step(if any { bands(&ring, at, rate) } else { [SILENCE; BANDS] }) {
                 if LISTENING.load(Relaxed) == me {
                     *flat = levels == [0.0; BANDS];
-                    post(levels);
+                    post(Levels::Bars(levels));
                 }
             }
             // Nothing to hear for two seconds: is it playing somewhere else by now?
@@ -601,38 +648,6 @@ fn bands(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
         // Music gets quieter towards the treble; lift it so that all bars dance.
         20.0 * (peak * (1.0 + b as f32 * 0.9)).max(1e-6).log10()
     })
-}
-fn fft(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        let (ws, wc) = (-std::f32::consts::TAU / len as f32).sin_cos();
-        for s in (0..n).step_by(len) {
-            let (mut cr, mut ci) = (1.0f32, 0.0f32);
-            for k in s..s + len / 2 {
-                let m = k + len / 2;
-                let (tr, ti) = (re[m] * cr - im[m] * ci, re[m] * ci + im[m] * cr);
-                (re[m], im[m]) = (re[k] - tr, im[k] - ti);
-                re[k] += tr;
-                im[k] += ti;
-                (cr, ci) = (cr * wc - ci * ws, cr * ws + ci * wc);
-            }
-        }
-        len <<= 1;
-    }
 }
 
 #[cfg(test)]
