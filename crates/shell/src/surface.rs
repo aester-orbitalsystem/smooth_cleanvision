@@ -4,19 +4,34 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Painted, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::Edge;
-use smooth_core::{rect, Rect};
+use smooth_core::config::{Edge, Meter, Waveform};
+use smooth_core::{rect, wave, Rect};
 use smooth_motion::{Motion, Spring};
+use smooth_platform::audio::Levels;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
+
+/// What dances to the music.
+enum Music {
+    Bars(Color, Wave),
+    Shape(Painted),
+}
+impl Music {
+    fn visual(&self) -> Result<Visual> {
+        match self {
+            Music::Bars(_, w) => w.visual.cast(),
+            Music::Shape(w) => w.visual().cast(),
+        }
+    }
+}
 
 /// What painting needs to know.
 pub struct Cx<'a> {
@@ -139,7 +154,8 @@ impl Body {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.follow(), Duration::ZERO)?;
+                let on = cx.motion.follow().filter(|_| self.out.ring_glides());
+                self.ring.as_ref().unwrap().go(px(r, k), q * k, on, Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -247,7 +263,8 @@ pub struct Page {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
-    wave: Option<(Rect, Color, Wave)>,
+    wave: Option<(Rect, Waveform, Music)>,
+    meters: Vec<(Meter, Rect, bool, Layer)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -277,6 +294,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            meters: vec![],
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -373,7 +391,8 @@ impl Page {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.follow(), Duration::ZERO)?;
+                let on = cx.motion.follow().filter(|_| self.out.ring_glides());
+                self.ring.as_ref().unwrap().go(px(r, k), q * k, on, Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -383,30 +402,53 @@ impl Page {
         }
         match self.out.wave {
             Some((r, c)) => {
-                let r = px(r, k);
+                let (r, shape) = (px(r, k), cx.st.cfg.look.waveform);
                 match &mut self.wave {
-                    Some((at, col, w)) if *at == r => {
-                        if *col != c {
+                    Some((at, s, w)) if *at == r && *s == shape => match w {
+                        Music::Bars(col, w) if *col != c => {
                             *col = c;
                             w.color(cx.gfx, c)?;
                         }
-                    }
+                        Music::Bars(..) => {}
+                        Music::Shape(w) => w.color(c)?,
+                    },
                     _ => {
                         if let Some(w) = self.wave.take() {
-                            self.drop_part(&w.2.visual);
+                            self.drop_part(&w.2.visual()?);
                         }
-                        let w = Wave::new(cx.gfx, r, c)?;
-                        kids.InsertAtTop(&w.visual)?;
-                        self.wave = Some((r, c, w));
+                        let w = match shape {
+                            Waveform::Bars => Music::Bars(c, Wave::new(cx.gfx, r, c)?),
+                            _ => Music::Shape(Painted::new(cx.gfx, r, c, wave::paint(shape, &Default::default(), r.w as usize, r.h as usize))?),
+                        };
+                        kids.InsertAtTop(&w.visual()?)?;
+                        self.wave = Some((r, shape, w));
                     }
                 }
             }
             None => {
                 if let Some(w) = self.wave.take() {
-                    self.drop_part(&w.2.visual);
+                    self.drop_part(&w.2.visual()?);
                 }
             }
         }
+        let same = self.meters.iter().map(|m| (m.0, m.1, m.2)).eq(self.out.meters.iter().copied());
+        if !same {
+            for m in std::mem::take(&mut self.meters) {
+                self.drop_part(&m.3.visual);
+            }
+            for &(m, r, large) in &self.out.meters {
+                let l = cx.gfx.layer()?;
+                let at = px(r, k);
+                l.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
+                kids.InsertAtTop(&l.visual)?;
+                self.meters.push((m, r, large, l));
+            }
+        }
+        for m in &self.meters {
+            let held = cx.st.meter_drag.is_some_and(|d| d.0 == m.0);
+            m.3.visual.SetOpacity(if held { 0.4 } else { 1.0 })?;
+        }
+        self.readings(cx)?;
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
@@ -609,10 +651,22 @@ impl Page {
         Ok(())
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
-        if let Some(w) = &self.wave {
-            let _ = w.2.set(v, time);
+    pub fn levels(&self, v: &Levels, time: Duration) {
+        let _ = match (&self.wave, v) {
+            (Some((_, _, Music::Bars(_, w))), Levels::Bars(v)) => w.set(v, time),
+            (Some((_, shape, Music::Shape(w))), Levels::Shape(d)) => {
+                let (x, y) = w.size();
+                w.show(wave::paint(*shape, d, x as usize, y as usize))
+            }
+            _ => Ok(()),
+        };
+    }
+    /// Paint the meters anew. They are on a layer each, so nothing else is touched.
+    pub fn readings(&self, cx: &Cx) -> Result<()> {
+        for (m, r, large, l) in &self.meters {
+            l.paint(r.w, r.h, cx.scale, |p| views::meters::live(p, cx.st, *m, *large))?;
         }
+        Ok(())
     }
     pub fn has_wave(&self) -> bool {
         self.wave.is_some()

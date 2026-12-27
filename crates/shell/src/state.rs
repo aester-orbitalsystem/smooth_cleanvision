@@ -2,11 +2,12 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island, Meter};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::meters::Readings;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -68,6 +69,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// What can dance to the music.
+    Waveform,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -210,6 +213,10 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    /// Show the outputs to choose from: for this program, or the usual one when empty.
+    Outputs(String),
+    /// Give a program an output of its own, or none.
+    Route(String, Option<String>),
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -374,8 +381,15 @@ pub struct State {
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
+    /// The dark, middle and light colours of the cover.
+    pub hues: Option<[Color; 3]>,
+    pub readings: Box<Readings>,
+    /// The meter that is being dragged, and the one whose place it would take.
+    pub meter_drag: Option<(Meter, Option<Meter>)>,
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    /// Whose outputs are listed in Home: a program, or the usual one when empty.
+    pub outputs: Option<String>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -464,8 +478,12 @@ impl State {
             players: vec![],
             cover: None,
             levels: Default::default(),
+            hues: None,
+            readings: Default::default(),
+            meter_drag: None,
             sound: Default::default(),
             mixer: false,
+            outputs: None,
             net: Default::default(),
             battery: None,
             screens: vec![],

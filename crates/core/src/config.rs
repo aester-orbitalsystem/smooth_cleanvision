@@ -53,6 +53,14 @@ choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(
+    /// What dances to the music in the pill.
+    Waveform { Bars, Line, Double, Ribbon, Thin, Fan, Cloud }
+);
+choice!(
+    /// What the home panel can tell about the sound.
+    Meter { Spectrum, Wave, Stereo, Loudness, Spectrogram, Needle }
+);
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
@@ -177,6 +185,7 @@ pub struct Look {
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
+    pub waveform: Waveform,
     pub album_colour: bool,
     /// No icons on the desktop while Smooth runs.
     pub hide_icons: bool,
@@ -239,6 +248,9 @@ pub struct Home {
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    /// Whether there are any meters, and which ones in what order. The first is the large one.
+    pub meters: bool,
+    pub meter_order: Vec<Meter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -333,6 +345,7 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
+            waveform: Waveform::Bars,
             album_colour: true,
             hide_icons: false,
         }
@@ -364,7 +377,17 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self {
+            media: true,
+            timer: false,
+            stash: false,
+            todo: false,
+            notifications: false,
+            calendar: false,
+            focus_minutes: 25,
+            meters: true,
+            meter_order: vec![Meter::Spectrum, Meter::Wave, Meter::Stereo, Meter::Loudness],
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -464,7 +487,16 @@ impl Config {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
-        self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        // In this fork the home panel is for sound. Files from before still ask for the other sections.
+        let mut seen = vec![];
+        self.home.meter_order.retain(|m| {
+            !seen.contains(m) && {
+                seen.push(*m);
+                true
+            }
+        });
+        self.home =
+            Home { media: self.home.media, focus_minutes: self.home.focus_minutes.clamp(1, 240), meters: self.home.meters, meter_order: std::mem::take(&mut self.home.meter_order), ..Home::default() };
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -491,6 +523,18 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn meters_keep_their_order_and_none_is_there_twice() {
+        use Meter::*;
+        assert_eq!(Config::parse("[home]\nmedia = false").home.meter_order, [Spectrum, Wave, Stereo, Loudness]);
+        let c = Config::parse("[home]\nmeters = false\nmeter_order = [\"needle\", \"wave\", \"needle\"]");
+        assert!(!c.home.meters);
+        assert_eq!(c.home.meter_order, [Needle, Wave]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        // Switching all of them off is a choice too.
+        assert!(Config::parse("[home]\nmeter_order = []").home.meter_order.is_empty());
     }
 
     #[test]
@@ -554,6 +598,16 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn the_home_panel_is_for_sound_whatever_was_saved() {
+        let saved = "[home]\nmedia = true\ntimer = true\nstash = true\ntodo = true\nnotifications = true\ncalendar = true\nfocus_minutes = 45\n";
+        for (c, minutes) in [(Config::default(), 25), (Config::parse(""), 25), (Config::parse(saved), 45)] {
+            let h = c.home;
+            assert_eq!([h.timer, h.stash, h.todo, h.notifications, h.calendar], [false; 5]);
+            assert_eq!((h.media, h.focus_minutes), (true, minutes));
+        }
+        assert!(!Config::parse("[home]\nmedia = false").home.media);
     }
     #[test]
     fn values_are_clamped() {

@@ -545,6 +545,21 @@ pub fn music_color(st: &State) -> Color {
     st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent)
 }
 
+/// What bass, middle and treble are drawn in: the dark, the middle and the light colours of the album cover.
+pub fn sound_colors(st: &State) -> [Color; 3] {
+    let own = st.hues.filter(|_| st.cfg.look.album_colour);
+    let c = own.unwrap_or_else(|| {
+        let (h, s, _) = music_color(st).hsl();
+        [0.57, 0.7, 0.82].map(|l| Color::from_hsl(h, s, l))
+    });
+    if st.pal.dark {
+        return c;
+    }
+    // On light glass the light ones would be lost.
+    let mut light = [0.36, 0.47, 0.58].into_iter();
+    c.map(|c| Color::from_hsl(c.hsl().0, c.hsl().1, light.next().unwrap_or(0.5)))
+}
+
 /// Where the picture of a screenshot sits in the pill.
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
@@ -615,7 +630,8 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+            let (w, h) = smooth_core::wave::size(st.cfg.look.waveform);
+            f.add(w, |ui, r| ui.out.wave = Some((r.center(w, h), music_color(st))));
             f.gap(16.0);
         }
         Pill::Timer => {
@@ -646,6 +662,9 @@ fn pill(f: &mut Flow, st: &State) {
                 let r = r.center(30.0, 30.0);
                 let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
                 ui.icon_button(r, gl, l, Act::TimerPause);
+            });
+            f.add(30.0, |ui, r| {
+                ui.icon_button(r.center(30.0, 30.0), g::CLOSE, tr("End"), Act::TimerStop);
             });
             f.gap(8.0);
         }

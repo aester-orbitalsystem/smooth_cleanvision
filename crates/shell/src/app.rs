@@ -2,7 +2,7 @@
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
-use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::overlay::{in_the_middle, nest, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme, Waveform};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -19,9 +19,11 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
+use smooth_core::wave::Detail;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::audio::Levels;
 use smooth_platform::{audio, desk, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -204,7 +206,9 @@ pub struct App {
     pub game: bool,
     visible: bool,
     /// The player whose sound moves the bars.
-    listening: Option<String>,
+    listening: Option<(String, bool)>,
+    /// The player the meters listen to; empty for whatever plays.
+    measuring: Option<String>,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -315,6 +319,7 @@ impl App {
             game: false,
             visible: true,
             listening: None,
+            measuring: None,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -484,8 +489,20 @@ impl App {
             }
         }
         self.check_focus();
+        self.nests();
         self.demand();
         crate::uia::publish(self);
+    }
+
+    /// Tell Windows where the buttons of windows are, as long as its own taskbar is not there to do so.
+    fn nests(&self) {
+        let ours = !self.run.trial && self.st.cfg.general.replace_taskbar;
+        let bars: Vec<_> = self.screens.iter().filter(|_| ours).filter_map(|s| s.app_buttons()).collect();
+        let place = |w: &wins::Win| {
+            let r = nest(self.st.owner.get(&w.hwnd).map(String::as_str), w.monitor, &bars)?;
+            Some((w.hwnd, [r.x, r.y, r.right(), r.bottom()].map(|v| v.round() as i32)))
+        };
+        win::nests(self.st.wins.iter().filter_map(place).collect());
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
@@ -529,18 +546,33 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
+        let meters = home && self.visible && self.st.cfg.home.meters && !self.st.cfg.home.meter_order.is_empty();
+        let player = meters.then(|| self.st.track.as_ref().map_or(String::new(), |t| t.app.clone()));
+        if player != self.measuring {
+            self.measuring = player.clone();
+            *self.st.readings = Default::default();
+            match player {
+                Some(app) => audio::measure(app, self.link.post(Msg::Readings)),
+                None => audio::stop_measuring(),
+            }
+        }
         let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
-        let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
+        let shape = self.st.cfg.look.waveform != Waveform::Bars;
+        let player = self.st.track.as_ref().filter(|_| dance).map(|t| (t.app.clone(), shape));
         if player != self.listening {
             self.listening = player.clone();
-            if let Some(app) = player {
-                audio::listen(app, self.link.post(Msg::Levels));
+            if let Some((app, shape)) = player {
+                audio::listen(app, shape, self.link.post(Msg::Levels));
             } else {
                 audio::stop_listening();
                 self.st.levels = [0.0; os::audio::BANDS];
                 let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
                 for s in &self.screens {
-                    s.levels(&[0.0; 5], time);
+                    s.levels(&Levels::Bars([0.0; 5]), time);
+                    // Otherwise it comes to rest by itself.
+                    if self.motion.reduced {
+                        s.levels(&Levels::Shape(Default::default()), time);
+                    }
                 }
             }
         }
@@ -933,22 +965,44 @@ impl App {
                 match new {
                     Some(p) => {
                         if !st.cover.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) {
-                            let tint = smooth_core::color::accent(&p.rgba());
+                            let rgba = p.rgba();
+                            let tint = smooth_core::color::accent(&rgba);
+                            st.hues = smooth_core::color::hues(&rgba);
                             st.cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), tint));
                         }
                     }
-                    None => st.cover = None,
+                    None => (st.cover, st.hues) = (None, None),
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
             }
-            Msg::Levels(v) => {
+            Msg::Levels(v @ Levels::Shape(d)) => {
+                // These still come for a moment after a pause, until the shape is at rest.
+                let flat = d.fine == Detail::default().fine;
+                if !self.motion.reduced {
+                    for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
+                        s.levels(&v, Duration::ZERO);
+                    }
+                }
+            }
+            Msg::Levels(Levels::Bars(v)) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
                 let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
                 st.levels = v;
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
+                    s.levels(&Levels::Bars(v), Duration::from_millis(60));
+                }
+            }
+            Msg::Readings(r) => {
+                // One may still be on its way after the panel has closed.
+                if self.measuring.is_some() {
+                    st.readings = r;
+                    for s in &self.screens {
+                        if s.readings(&self.st, self.motion).is_err() {
+                            self.dirty |= topic::MEDIA;
+                        }
+                    }
                 }
             }
             Msg::Sound(s) => {
@@ -1284,6 +1338,7 @@ impl App {
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
+        self.st.meter_drag = None;
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -1742,8 +1797,8 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
-        self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        (self.st.mixer, self.st.outputs) = (false, None);
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home);
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -2272,6 +2327,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        audio::stop_measuring();
         keys::stop();
         tray::stop();
         self.screens.clear();

@@ -12,6 +12,7 @@ pub mod ics;
 pub mod lasso;
 pub mod layout;
 pub mod looks;
+pub mod meters;
 pub mod quickadd;
 pub mod release;
 pub mod removal;
@@ -22,6 +23,7 @@ pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
 pub mod usage;
+pub mod wave;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

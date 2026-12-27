@@ -128,6 +128,9 @@ pub enum Slot {
     Bar(Island),
 }
 
+/// How strong the shadow around the glass is, from 0 to 1. This fork shows none.
+const SHADOW: f32 = 0.0;
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -210,7 +213,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
+            style: GlassStyle::new(gfx, Backdrop::Solid, scale, SHADOW)?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -241,13 +244,6 @@ impl Overlay {
         win::visible(input, true);
         Ok(o)
     }
-    fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
-        }
-    }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
         (x as f32 / self.scale, y as f32 / self.scale)
@@ -271,7 +267,7 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, SHADOW)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
@@ -692,6 +688,17 @@ impl Overlay {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
 
+    /// The buttons of the apps in the bar and the island they are on, in pixels of the desktop.
+    pub fn app_buttons(&self) -> Option<Buttons> {
+        let s = &self.bar.iter().find(|b| b.0 == Island::Apps)?.1;
+        let there = |r: Rect| px(r, self.scale).offset(self.m.x as f32, self.m.y as f32);
+        let own = |b: &Spot| match &b.act {
+            Act::App(id) => Some((id.clone(), there(b.r.offset(s.rect.x, s.rect.y)))),
+            _ => None,
+        };
+        Some(Buttons { monitor: self.m.id, all: there(s.rect), each: s.page.out.spots.iter().filter_map(own).collect() })
+    }
+
     /// The pointer is over the apps, at `x` in units of the interface, or no longer there.
     pub fn magnify(&self, x: Option<f32>, motion: Motion) {
         let _ = match x {
@@ -708,10 +715,15 @@ impl Overlay {
         let _ = self.lens.follow((x - left) * self.scale);
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+    pub fn levels(&self, v: &smooth_platform::audio::Levels, time: Duration) {
         for (_, s) in &self.bar {
             s.page.levels(v, time);
         }
+    }
+    /// There are new numbers for the meters, if any are in sight.
+    pub fn readings(&self, st: &State, motion: Motion) -> Result<()> {
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        self.bar.iter().map(|b| &b.1).chain(&self.pop).try_for_each(|s| s.page.readings(&cx))
     }
     pub fn has_wave(&self) -> bool {
         self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
@@ -941,6 +953,19 @@ impl Drop for Overlay {
     }
 }
 
+pub struct Buttons {
+    monitor: isize,
+    all: Rect,
+    each: Vec<(String, Rect)>,
+}
+/// Where a window on `monitor` goes when it is minimised: to the button of its app, on its own screen if there is a bar. An
+/// app without a button goes to the middle of the others.
+pub fn nest(app: Option<&str>, monitor: isize, bars: &[Buttons]) -> Option<Rect> {
+    let bar = bars.iter().find(|b| b.monitor == monitor).or(bars.first())?;
+    let own = app.and_then(|a| bar.each.iter().find(|b| b.0 == a)).map(|b| b.1);
+    Some(own.unwrap_or_else(|| bar.all.center(bar.all.h, bar.all.h)))
+}
+
 #[derive(Debug, PartialEq)]
 enum ThumbPlan {
     Clear,
@@ -984,6 +1009,18 @@ mod tests {
         // If the preview device is lost (`shown == false`), a refresh schedules recovery immediately.
         assert_eq!(plan_thumbs(&a, false, None, &[], t0 + Duration::from_secs(5), delay), ThumbPlan::Wait(t0 + Duration::from_secs(5) + delay));
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
+    }
+    #[test]
+    fn a_minimized_window_goes_to_the_button_of_its_app() {
+        let files = rect(100.0, 1030.0, 38.0, 34.0);
+        let other = rect(2020.0, 1030.0, 38.0, 34.0);
+        let bar = |monitor, x, r| Buttons { monitor, all: rect(x, 1024.0, 400.0, 46.0), each: vec![("files".into(), r)] };
+        let bars = [bar(1, 80.0, files), bar(2, 2000.0, other)];
+        assert_eq!(nest(Some("files"), 1, &bars), Some(files));
+        assert_eq!(nest(Some("files"), 2, &bars), Some(other), "each screen has its own");
+        assert_eq!(nest(Some("files"), 3, &bars), Some(files), "a screen without a bar");
+        assert_eq!(nest(None, 1, &bars), Some(rect(257.0, 1024.0, 46.0, 46.0)), "no button of its own");
+        assert_eq!(nest(Some("files"), 1, &[]), None);
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {

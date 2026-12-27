@@ -113,6 +113,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
+        Menu::Waveform => smooth_core::config::Waveform::ALL
+            .iter()
+            .map(|w| i(if st.cfg.look.waveform == *w { g::CHECK } else { NONE }, super::settings::waveform_name(*w), Act::Set(std::rc::Rc::new(move |c| c.look.waveform = *w))))
+            .collect(),
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),

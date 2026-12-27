@@ -2,7 +2,7 @@
 //! reads it later, so nothing is ever called back in the middle of something else.
 use smooth_platform::util::{hwnd, id};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -81,6 +81,7 @@ thread_local! {
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
+    static NESTS: RefCell<HashMap<isize, [i32; 4]>> = RefCell::default();
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
 }
 
@@ -274,6 +275,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
             STRIP if w.0 == 1 => push(Ev::Strip),
             STRIP => push(Ev::Shell(4, 0)),
+            _ if m == shell && shell != 0 && w.0 == HSHELL_GETMINRECT as usize && l.0 != 0 => {
+                push(Ev::Shell(w.0 as u32, 0));
+                return LRESULT(nest(&mut *(l.0 as *mut SHELLHOOKINFO)) as isize);
+            }
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
@@ -281,6 +286,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         LRESULT(0)
     }
+}
+
+/// Where windows go when they are minimised, and come from when they are back: `left, top, right, bottom` on the desktop.
+pub fn nests(list: HashMap<isize, [i32; 4]>) {
+    NESTS.set(list);
+}
+/// Windows asks where the button of a window is and waits for the answer. Without one it takes the place of the button in
+/// its own taskbar, which is hidden. The rectangle is not what its type says: four 16-bit numbers fill the first half of it.
+unsafe fn nest(ask: &mut SHELLHOOKINFO) -> bool {
+    let Some(r) = NESTS.with_borrow(|n| n.get(&id(ask.hwnd)).copied()) else { return false };
+    unsafe { (&raw mut ask.rc).cast::<[i16; 4]>().write(r.map(|v| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16)) };
+    true
 }
 
 pub const CLASS: PCWSTR = w!("SmoothShell");
@@ -516,6 +533,22 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_is_told_where_a_minimized_window_goes() {
+        let shell = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+        IDS.set([shell, 0, 0]);
+        nests(HashMap::from([(7, [-1900, 1030, -1862, 1064])]));
+        let ask = |window| {
+            let was = RECT { left: 1, top: 2, right: 3, bottom: 4 };
+            let mut i = SHELLHOOKINFO { hwnd: hwnd(window), rc: was };
+            let known = unsafe { proc(HWND::default(), shell, WPARAM(HSHELL_GETMINRECT as usize), LPARAM(&raw mut i as isize)) }.0 != 0;
+            (known, i.rc)
+        };
+        let (known, r) = ask(7);
+        let two = |v: i32| (v as i16 as i32, v >> 16);
+        assert_eq!((known, two(r.left), two(r.top)), (true, (-1900, 1030), (-1862, 1064)));
+        assert_eq!(ask(8), (false, RECT { left: 1, top: 2, right: 3, bottom: 4 }), "not ours to say");
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

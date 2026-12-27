@@ -177,6 +177,18 @@ macro_rules! picks {
     };
 }
 
+pub fn waveform_name(w: Waveform) -> &'static str {
+    match w {
+        Waveform::Bars => tr("Bars"),
+        Waveform::Line => tr("Wave"),
+        Waveform::Double => tr("Double wave"),
+        Waveform::Ribbon => tr("Ribbon"),
+        Waveform::Thin => tr("Thin bars"),
+        Waveform::Fan => tr("Stereo fan"),
+        Waveform::Cloud => tr("Stereo cloud"),
+    }
+}
+
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
@@ -234,6 +246,8 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
+            let widest = Waveform::ALL.iter().map(|w| l.ui.p.measure(waveform_name(*w), 13.0, 600)).fold(0.0, f32::max);
+            l.select(tr("Waveform"), tr("Moves to the music in the pill"), waveform_name(cfg.look.waveform), widest, Menu::Waveform);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
@@ -291,11 +305,16 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
-            l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
-            l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
-            l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
-            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.section(tr("Sound meters"));
+            l.toggle(tr("Sound meters"), tr("In the panel, while it is open and something plays"), cfg.home.meters, |c| c.home.meters ^= true);
+            if cfg.home.meters {
+                for m in Meter::ALL.iter().copied() {
+                    let on = cfg.home.meter_order.contains(&m);
+                    let set = move |c: &mut Config| if on { c.home.meter_order.retain(|x| *x != m) } else { c.home.meter_order.push(m) };
+                    l.switch(super::meters::name(m), super::meters::about(m), on, Act::Set(Rc::new(set)));
+                }
+                l.note(tr("Drag them in the panel to arrange them. The first one is the large one."));
+            }
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -315,7 +334,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
-            l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Do not disturb"), "", cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);

@@ -2,9 +2,11 @@
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
 use crate::util::{process_path, take};
 use crate::Post;
+use smooth_core::meters::{Meters, Readings};
+use smooth_core::wave::{fft, Detail, Ear};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -25,6 +27,8 @@ pub struct Session {
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
+    /// Id of the output chosen for this program; `None`: it follows the usual one.
+    pub output: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Sound {
@@ -34,6 +38,8 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Can a program have an output of its own? Known once the list has been watched.
+    pub routes: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -45,6 +51,8 @@ pub enum Cmd {
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    /// Give a program an output of its own, or none.
+    Route(String, Option<String>),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -64,6 +72,62 @@ unsafe trait IPolicyConfig: IUnknown {
     fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
 }
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+windows::core::link!("combase.dll" "system" fn RoGetActivationFactory(class: *mut std::ffi::c_void, iid: *const GUID, out: *mut *mut std::ffi::c_void) -> HRESULT);
+
+/// The output of each program. Windows has no public way to set it, so this is what its own volume mixer uses, as
+/// EarTrumpet does. If a version of Windows no longer has it, there are no routes and nothing else changes.
+struct Routes(IUnknown);
+impl Routes {
+    /// Windows 11 first, then Windows 10.
+    const IDS: [GUID; 2] = [GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324), GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258)];
+    /// Places in the table of functions, the same in both.
+    const SET: usize = 25;
+    const GET: usize = 26;
+
+    fn open() -> Option<Routes> {
+        let class = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
+        Self::IDS.iter().find_map(|iid| unsafe {
+            let mut p = std::ptr::null_mut();
+            RoGetActivationFactory(std::mem::transmute_copy(&class), iid, &mut p).ok().ok()?;
+            (!p.is_null()).then(|| Routes(IUnknown::from_raw(p)))
+        })
+    }
+    unsafe fn function(&self, at: usize) -> *const std::ffi::c_void {
+        unsafe { *(*(self.0.as_raw() as *const *const *const std::ffi::c_void)).add(at) }
+    }
+    fn get(&self, pid: u32) -> Option<String> {
+        type Get = unsafe extern "system" fn(*mut std::ffi::c_void, u32, i32, i32, *mut HSTRING) -> HRESULT;
+        unsafe {
+            let f: Get = std::mem::transmute(self.function(Self::GET));
+            let mut id = HSTRING::new();
+            f(self.0.as_raw(), pid, eRender.0, eMultimedia.0, &mut id).ok().ok()?;
+            unpacked(&id.to_string())
+        }
+    }
+    fn set(&self, pid: u32, device: Option<&str>) -> Result<()> {
+        type Set = unsafe extern "system" fn(*mut std::ffi::c_void, u32, i32, i32, *mut std::ffi::c_void) -> HRESULT;
+        // An empty `HSTRING` is a null pointer, which takes the choice back.
+        let id = HSTRING::from(device.map(packed).unwrap_or_default());
+        unsafe {
+            let f: Set = std::mem::transmute(self.function(Self::SET));
+            for role in [eConsole, eMultimedia] {
+                f(self.0.as_raw(), pid, eRender.0, role.0, std::mem::transmute_copy(&id)).ok()?;
+            }
+        }
+        Ok(())
+    }
+}
+/// The mixer of Windows writes ids of outputs in a longer way.
+const LONG: (&str, &str) = (r"\\?\SWD#MMDEVAPI#", "#{e6327cad-dcec-4949-ae8a-991e976a79d2}");
+fn packed(id: &str) -> String {
+    format!("{}{id}{}", LONG.0, LONG.1)
+}
+fn unpacked(long: &str) -> Option<String> {
+    let id = long.strip_prefix(LONG.0).unwrap_or(long);
+    let id = id.strip_suffix(LONG.1).unwrap_or(id);
+    (!id.is_empty()).then(|| id.to_string())
+}
 
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents)]
 struct Listener(Box<dyn Fn()>);
@@ -165,18 +229,36 @@ fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
     }
 }
 fn sessions(d: &IMMDevice) -> Vec<Session> {
+    merge(read(d, None))
+}
+fn read(d: &IMMDevice, routes: Option<&Routes>) -> Vec<Session> {
+    let one = |(c, v, exe): Control| unsafe {
+        let output = routes.filter(|_| !exe.is_empty()).and_then(|r| r.get(c.GetProcessId().ok()?));
+        Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive), output }
+    };
+    controls(d).unwrap_or_default().into_iter().map(one).collect()
+}
+/// One line for each program. Where it plays counts more than where it is silent.
+fn merge(all: Vec<Session>) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
-    for (c, v, exe) in controls(d).unwrap_or_default() {
-        unsafe {
-            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
-            match out.iter_mut().find(|o| o.exe == s.exe) {
-                Some(o) => o.playing |= s.playing,
-                None => out.push(s),
-            }
+    for s in all {
+        match out.iter_mut().find(|o| o.exe == s.exe) {
+            Some(o) if s.playing && !o.playing => *o = s,
+            Some(_) => {}
+            None => out.push(s),
         }
     }
     out.sort_by_key(|s| (s.exe.is_empty(), !s.playing, s.exe.to_lowercase()));
     out
+}
+/// Every output that is there, the usual one first: a program with an output of its own is only found on that one.
+fn outputs(e: &IMMDeviceEnumerator, usual: &str) -> Vec<IMMDevice> {
+    unsafe {
+        let Ok(all) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return vec![] };
+        let mut v: Vec<_> = (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.Item(i).ok()).collect();
+        v.sort_by_key(|d| d.GetId().map(take).unwrap_or_default() != usual);
+        v
+    }
 }
 
 /// Tracks which programs use a microphone.
@@ -236,6 +318,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
         let mut watch = false;
+        // Asked for when somebody first looks at the list.
+        let mut routes: Option<Option<Routes>> = None;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
@@ -253,7 +337,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 match &next {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
@@ -269,21 +353,31 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let m = v.GetMute().is_ok_and(|m| m.as_bool());
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
-                    Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
-                            let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
-                            let _ = s.SetMute(false, std::ptr::null());
-                        }
-                    }
-                    Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
-                            let _ = s.SetMute(*m, std::ptr::null());
-                        }
-                    }
                     _ => {}
                 }
             }
+            let of = |exe: &str| outputs(&e, &id).iter().flat_map(|d| controls(d).unwrap_or_default()).filter(|c| c.2 == exe).collect::<Vec<_>>();
             match &next {
+                Cmd::Session(exe, x) => {
+                    for (_, s, _) in of(exe) {
+                        let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
+                        let _ = s.SetMute(false, std::ptr::null());
+                    }
+                }
+                Cmd::SessionMute(exe, m) => {
+                    for (_, s, _) in of(exe) {
+                        let _ = s.SetMute(*m, std::ptr::null());
+                    }
+                }
+                Cmd::Route(exe, to) => {
+                    if let Some(Some(r)) = &routes {
+                        for pid in of(exe).iter().filter_map(|c| c.0.GetProcessId().ok()) {
+                            let _ = r.set(pid, to.as_deref());
+                        }
+                    }
+                    // Whoever asked shows it already. Tell what Windows made of it, also when that is nothing.
+                    last = Sound::default();
+                }
                 Cmd::Device(id) => {
                     if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                         let id = HSTRING::from(id);
@@ -296,12 +390,17 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 _ => {}
             }
             let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                if watch {
-                    now.sessions = sessions(d);
-                }
+            }
+            if watch {
+                let r = routes.get_or_insert_with(Routes::open).as_ref();
+                now.routes = r.is_some();
+                now.sessions = merge(outputs(&e, &now.device).iter().flat_map(|d| read(d, r)).collect());
+            } else {
+                // Something to start with when the list is opened again.
+                (now.routes, now.sessions) = (last.routes, last.sessions.clone());
             }
             if now != last {
                 last = now.clone();
@@ -334,23 +433,40 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     tx
 }
 pub const BANDS: usize = 5;
-static LISTENING: AtomicU32 = AtomicU32::new(0);
+/// Even: the number of the one that listens. Odd: nobody does any more, and the last one lets its shape come to rest.
+static LISTENING: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Levels {
+    Bars([f32; BANDS]),
+    Shape(Detail),
+}
 
 /// Listen to what `app` plays and report how much each band moves, about 30 times a second. `app` is the name the
-/// player has in the media controls.
+/// player has in the media controls. The other shapes (`shape`) are painted, not moved by the compositor, and hear both
+/// channels, about 60 times a second.
 /// Only the levels leave this function; the sound itself is thrown away.
-pub fn listen(app: String, post: Post<[f32; BANDS]>) {
-    let me = LISTENING.fetch_add(1, Relaxed) + 1;
+pub fn listen(app: String, shape: bool, post: Post<Levels>) {
+    let me = (LISTENING.load(Relaxed) | 1).wrapping_add(1);
+    LISTENING.store(me, Relaxed);
     crate::util::thread("levels", move || {
         let mut flat = true;
+        let mut ear = shape.then(Ear::default);
         while LISTENING.load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
-            let _ = capture(me, &app, &post, &mut flat);
+            let _ = capture(me, &app, &post, &mut flat, ear.as_mut());
+            if let Some(ear) = &mut ear {
+                while LISTENING.load(Relaxed) | 1 == me | 1 {
+                    let Some(d) = ear.hear(None, SHAPE_EVERY.as_secs_f32()) else { break };
+                    post(Levels::Shape(d));
+                    std::thread::sleep(SHAPE_EVERY);
+                }
+            }
             if LISTENING.load(Relaxed) != me {
                 break;
             }
             if !flat {
-                post([0.0; BANDS]);
+                post(Levels::Bars([0.0; BANDS]));
                 flat = true;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -358,7 +474,114 @@ pub fn listen(app: String, post: Post<[f32; BANDS]>) {
     });
 }
 pub fn stop_listening() {
-    LISTENING.fetch_add(1, Relaxed);
+    LISTENING.fetch_or(1, Relaxed);
+}
+
+/// The number of the one that measures, as above.
+static MEASURING: AtomicU32 = AtomicU32::new(1);
+/// Measure what `app` plays, or whatever plays if it is empty, and report about 60 times a second while there is any
+/// sound. As above, the sound itself is thrown away.
+pub fn measure(app: String, post: Post<Box<Readings>>) {
+    let me = (MEASURING.load(Relaxed) | 1).wrapping_add(1);
+    MEASURING.store(me, Relaxed);
+    crate::util::thread("meters", move || {
+        while MEASURING.load(Relaxed) == me {
+            let _ = meter(me, &app, &post);
+            if MEASURING.load(Relaxed) == me {
+                post(Box::default());
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    });
+}
+pub fn stop_measuring() {
+    MEASURING.fetch_or(1, Relaxed);
+}
+fn meter(me: u32, app: &str, post: &Post<Box<Readings>>) -> Result<()> {
+    let e = enumerator()?;
+    let Some(tap) = Tap::open(&e, app)? else { return Ok(()) };
+    let mut meters = Meters::new(tap.rate);
+    let (mut looked, mut heard, mut checked) = (Instant::now(), None::<Instant>, Instant::now());
+    let mut idle = false;
+    while MEASURING.load(Relaxed) == me {
+        // With nothing to show there is no hurry.
+        std::thread::sleep(if idle { Duration::from_millis(100) } else { SHAPE_EVERY });
+        let now = Instant::now();
+        let any = tap.drain(|frame| {
+            let side = |k: usize| frame.map_or(0.0, |f| f[k.min(f.len() - 1)]);
+            meters.push(side(0), side(1));
+        })?;
+        if any {
+            heard = Some(now);
+        }
+        let playing = heard.is_some_and(|h| now - h < Duration::from_millis(60));
+        let seen = meters.look(playing, (now - looked).as_secs_f32());
+        idle = seen.is_none();
+        if let Some(r) = seen.filter(|_| MEASURING.load(Relaxed) == me) {
+            post(Box::new(r.clone()));
+        }
+        looked = now;
+        if idle && now - checked > Duration::from_secs(2) {
+            checked = now;
+            // Is it playing somewhere else by now?
+            if take(unsafe { output_of(&e, app)?.GetId()? }) != tap.device {
+                break;
+            }
+        }
+    }
+    tap.stop()
+}
+
+/// Hears what an output plays.
+struct Tap {
+    device: String,
+    client: IAudioClient,
+    cap: IAudioCaptureClient,
+    channels: usize,
+    rate: f32,
+}
+impl Tap {
+    /// `None`: this output plays in a way nobody here understands.
+    fn open(e: &IMMDeviceEnumerator, app: &str) -> Result<Option<Tap>> {
+        unsafe {
+            let d = output_of(e, app)?;
+            let client: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
+            let f = client.GetMixFormat()?;
+            let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
+            let r = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
+            CoTaskMemFree(Some(f as _));
+            r?;
+            // The shared mix is always 32-bit float.
+            if bits != 32 || channels == 0 {
+                return Ok(None);
+            }
+            let cap = client.GetService()?;
+            client.Start()?;
+            Ok(Some(Tap { device: take(d.GetId()?), client, cap, channels, rate }))
+        }
+    }
+    /// Hands over what has come since the last time, one sample of every channel at a time, or `None` for silence.
+    /// Returns whether there was any sound.
+    fn drain(&self, mut f: impl FnMut(Option<&[f32]>)) -> Result<bool> {
+        let mut any = false;
+        unsafe {
+            while self.cap.GetNextPacketSize()? > 0 {
+                let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
+                self.cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null() {
+                    (0..n).for_each(|_| f(None));
+                } else {
+                    std::slice::from_raw_parts(p as *const f32, n as usize * self.channels).chunks_exact(self.channels).for_each(|s| f(Some(s)));
+                    any |= n > 0;
+                }
+                self.cap.ReleaseBuffer(n)?;
+            }
+        }
+        Ok(any)
+    }
+    fn stop(&self) -> Result<()> {
+        unsafe { self.client.Stop() }
+    }
 }
 
 /// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
@@ -394,57 +617,62 @@ fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, 
 }
 
 const N: usize = 1024;
-fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Result<()> {
-    unsafe {
-        let e = enumerator()?;
-        let d = output_of(&e, app)?;
-        let here = take(d.GetId()?);
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
-        let f = c.GetMixFormat()?;
-        let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
-        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
-        CoTaskMemFree(Some(f as _));
-        r?;
-        // The shared mix is always 32-bit float.
-        if bits != 32 || channels == 0 {
-            return Ok(());
+const SHAPE_EVERY: Duration = Duration::from_millis(16);
+fn capture(me: u32, app: &str, post: &Post<Levels>, flat: &mut bool, mut ear: Option<&mut Ear>) -> Result<()> {
+    let e = enumerator()?;
+    let Some(tap) = Tap::open(&e, app)? else { return Ok(()) };
+    let mut ring = vec![0f32; N];
+    let mut at = 0;
+    let mut dance = Dance::default();
+    let (mut looked, mut heard, mut still) = (Instant::now(), Instant::now(), 0u32);
+    let elsewhere = || -> Result<bool> { Ok(take(unsafe { output_of(&e, app)?.GetId()? }) != tap.device) };
+    while LISTENING.load(Relaxed) == me {
+        std::thread::sleep(if ear.is_some() { SHAPE_EVERY } else { Duration::from_millis(33) });
+        if LISTENING.load(Relaxed) != me {
+            break;
         }
-        let cap: IAudioCaptureClient = c.GetService()?;
-        c.Start()?;
-        let mut ring = vec![0f32; N];
-        let mut at = 0;
-        let mut dance = Dance::default();
-        while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_millis(33));
-            if LISTENING.load(Relaxed) != me {
+        let any = tap.drain(|frame| {
+            if let Some(ear) = &mut ear {
+                // A single channel is on both sides.
+                let side = |k: usize| frame.map_or(0.0, |f| f[k.min(f.len() - 1)]);
+                return ear.push(side(0), side(1));
+            }
+            ring[at] = frame.map_or(0.0, |f| f.iter().sum::<f32>() / f.len() as f32);
+            at = (at + 1) % N;
+        })?;
+        if let Some(ear) = &mut ear {
+            let now = Instant::now();
+            if any {
+                heard = now;
+            }
+            // Sound comes in pieces, and now and then there is none between two looks.
+            let on = now - heard < Duration::from_millis(60);
+            match ear.hear(on.then_some(tap.rate), (now - looked).as_secs_f32()) {
+                Some(_) if LISTENING.load(Relaxed) != me => break,
+                Some(d) => {
+                    still = 0;
+                    post(Levels::Shape(d));
+                }
+                None => still += 1,
+            }
+            looked = now;
+            if still > 0 && still % 120 == 0 && elsewhere()? {
                 break;
             }
-            let mut any = false;
-            while cap.GetNextPacketSize()? > 0 {
-                let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
-                cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
-                for i in 0..n as usize {
-                    let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
-                    ring[at] = s;
-                    at = (at + 1) % N;
-                }
-                any |= n > 0 && !silent;
-                cap.ReleaseBuffer(n)?;
-            }
-            if let Some(levels) = dance.step(if any { bands(&ring, at, rate) } else { [SILENCE; BANDS] }) {
-                if LISTENING.load(Relaxed) == me {
-                    *flat = levels == [0.0; BANDS];
-                    post(levels);
-                }
-            }
-            // Nothing to hear for two seconds: is it playing somewhere else by now?
-            if dance.quiet > 0 && dance.quiet % 60 == 0 && take(output_of(&e, app)?.GetId()?) != here {
-                break;
+            continue;
+        }
+        if let Some(levels) = dance.step(if any { bands(&ring, at, tap.rate) } else { [SILENCE; BANDS] }) {
+            if LISTENING.load(Relaxed) == me {
+                *flat = levels == [0.0; BANDS];
+                post(Levels::Bars(levels));
             }
         }
-        c.Stop()
+        // Nothing to hear for two seconds: is it playing somewhere else by now?
+        if dance.quiet > 0 && dance.quiet % 60 == 0 && elsewhere()? {
+            break;
+        }
     }
+    tap.stop()
 }
 
 const SILENCE: f32 = -120.0;
@@ -505,38 +733,6 @@ fn bands(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
         20.0 * (peak * (1.0 + b as f32 * 0.9)).max(1e-6).log10()
     })
 }
-fn fft(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        let (ws, wc) = (-std::f32::consts::TAU / len as f32).sin_cos();
-        for s in (0..n).step_by(len) {
-            let (mut cr, mut ci) = (1.0f32, 0.0f32);
-            for k in s..s + len / 2 {
-                let m = k + len / 2;
-                let (tr, ti) = (re[m] * cr - im[m] * ci, re[m] * ci + im[m] * cr);
-                (re[m], im[m]) = (re[k] - tr, im[k] - ti);
-                re[k] += tr;
-                im[k] += ti;
-                (cr, ci) = (cr * wc - ci * ws, cr * ws + ci * wc);
-            }
-        }
-        len <<= 1;
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -574,8 +770,21 @@ mod tests {
         assert!(v[0] < 0.3, "{v:?}");
     }
     #[test]
+    fn a_program_on_two_outputs_is_one_line() {
+        let s = |exe: &str, volume, playing| Session { exe: exe.into(), volume, muted: false, playing, output: None };
+        let all = merge(vec![s("", 0.5, true), s("b.exe", 1.0, false), s("a.exe", 0.7, true), s("b.exe", 0.3, true), s("a.exe", 0.2, false), s("", 0.9, false)]);
+        assert_eq!(all, [s("a.exe", 0.7, true), s("b.exe", 0.3, true), s("", 0.5, true)]);
+    }
+    #[test]
+    fn ids_of_outputs_there_and_back() {
+        let id = "{0.0.0.00000000}.{b3f8fa53-0004-438e-9003-51a46e139bfc}";
+        assert_eq!(packed(id), r"\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{b3f8fa53-0004-438e-9003-51a46e139bfc}#{e6327cad-dcec-4949-ae8a-991e976a79d2}");
+        assert_eq!(unpacked(&packed(id)).as_deref(), Some(id));
+        assert_eq!((unpacked(""), unpacked(id).as_deref()), (None, Some(id)));
+    }
+    #[test]
     fn the_player_decides_which_output() {
-        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
+        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing, output: None };
         let spotify = [s(r"C:\Apps\Spotify\Spotify.exe", true)];
         let game = [s(r"C:\Games\game.exe", true)];
         let app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";

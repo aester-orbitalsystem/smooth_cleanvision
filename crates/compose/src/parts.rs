@@ -6,7 +6,7 @@ use crate::painter::TextStyle;
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
@@ -170,6 +170,60 @@ impl Wave {
         }
         Ok(())
     }
+}
+
+/// A shape that dances to the music and is painted anew whenever it moves. It is small, so that costs little.
+pub struct Painted {
+    layer: Layer,
+    size: (u32, u32),
+    col: Cell<Color>,
+    /// How much of each pixel is covered.
+    last: RefCell<Vec<u8>>,
+}
+impl Painted {
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, col: Color, cover: Vec<u8>) -> Result<Painted> {
+        let layer = gfx.layer()?;
+        layer.visual.SetOffset(v3(r.x, r.y))?;
+        let p = Painted { layer, size: (r.w as u32, r.h as u32), col: Cell::new(col), last: RefCell::new(cover) };
+        p.paint()?;
+        Ok(p)
+    }
+    pub fn visual(&self) -> &SpriteVisual {
+        &self.layer.visual
+    }
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+    /// Also brings the shape back when the device was replaced.
+    pub fn color(&self, col: Color) -> Result<()> {
+        if self.col.replace(col) != col || self.layer.stale() {
+            self.paint()?;
+        }
+        Ok(())
+    }
+    pub fn show(&self, cover: Vec<u8>) -> Result<()> {
+        if *self.last.borrow() == cover {
+            return Ok(());
+        }
+        *self.last.borrow_mut() = cover;
+        self.paint()
+    }
+    fn paint(&self) -> Result<()> {
+        let (w, h) = self.size;
+        let bgra = tinted(&self.last.borrow(), self.col.get());
+        self.layer.paint(w as f32, h as f32, 1.0, |p| p.raw(w, h, &bgra))
+    }
+}
+/// Premultiplied BGRA of one colour, from how much of each pixel is covered.
+pub fn tinted(cover: &[u8], c: Color) -> Vec<u8> {
+    let part = |v: f32, a: f32| (v * a * 255.0).round() as u8;
+    cover
+        .iter()
+        .flat_map(|a| {
+            let a = *a as f32 / 255.0 * c.a;
+            [part(c.b, a), part(c.g, a), part(c.r, a), part(1.0, a)]
+        })
+        .collect()
 }
 
 /// A line of text too long for its place, passing by with soft edges.

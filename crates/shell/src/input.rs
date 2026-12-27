@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, Island, Meter};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -39,6 +39,8 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// A meter on its way to the place of another one.
+    Meter(Meter),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -138,6 +140,14 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
+                    (slot, Some(key)) if far > APP_DRAG => {
+                        let Some(m) = crate::views::meters::dragged(&key) else { return };
+                        let (slot, place) = (*slot, *place);
+                        self.hide_tip();
+                        self.feel(n, slot, place, None);
+                        self.grab = Grab::Meter(m);
+                        self.drag_meter(n, m, x, y);
+                    }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
@@ -175,6 +185,10 @@ impl App {
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
+            }
+            Grab::Meter(m) => {
+                let m = *m;
+                self.drag_meter(n, m, x, y);
             }
             Grab::Window => {}
         }
@@ -480,6 +494,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
+            Grab::Meter(_) => self.drop_meter(true),
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -511,6 +526,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Meter(_) => self.drop_meter(false),
             Grab::Text(..) => {}
         }
     }
@@ -587,6 +603,23 @@ impl App {
         let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
+        }
+    }
+    /// The tile under the pointer is where the dragged one would go.
+    fn drag_meter(&mut self, n: usize, m: Meter, x: f32, y: f32) {
+        let under = self.screens[n].hit(&self.st, x, y).and_then(|(s, p)| self.screens[n].spot(s, p?)).and_then(|(s, _)| crate::views::meters::dragged(s.drag.as_deref()?));
+        let now = Some((m, under.filter(|u| *u != m)));
+        if now != self.st.meter_drag {
+            self.st.meter_drag = now;
+            self.dirty |= topic::VIEW;
+        }
+    }
+    fn drop_meter(&mut self, here: bool) {
+        self.dirty |= topic::VIEW;
+        let Some((m, Some(to))) = self.st.meter_drag.take().filter(|_| here) else { return };
+        let place = |m: Meter| self.st.cfg.home.meter_order.iter().position(|x| *x == m);
+        if let (Some(a), Some(b)) = (place(m), place(to)) {
+            self.set(|c| move_item(&mut c.home.meter_order, a, b));
         }
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
