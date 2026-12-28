@@ -1,4 +1,5 @@
-//! The pill's main panel: music, and the sound of every program. The other sections are off in this fork.
+//! The pill's main panel: music, and the sound of every program. The other sections are off in this fork,
+//! and the calendar has a panel of its own, which the date in the bar opens.
 use super::bar::{greeting, music_color, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
@@ -43,6 +44,11 @@ fn agenda_height(st: &State) -> f32 {
     }
 }
 
+/// The days, what is planned on the chosen one, and the line to add to it.
+fn calendar_height(st: &State) -> f32 {
+    34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
@@ -57,19 +63,20 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         y += 36.0 + 10.0 + LIST + 10.0;
     }
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        y += calendar_height(st) + PAD - 4.0;
     } else {
         y += PAD - 10.0;
     }
     (W, y.min(ctx.h - 24.0))
 }
 
-pub fn draw(ui: &mut Ui) {
+pub fn calendar_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    (W, (PAD + 50.0 + 12.0 + calendar_height(st) + PAD - 4.0).min(ctx.h - 24.0))
+}
+
+/// The greeting, the date and the time, and the way to the settings.
+fn header(ui: &mut Ui, mut head: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let h = &st.cfg.home;
-    let mut a = ui.p.area().inset(PAD, PAD);
-    let mut head = a.cut_top(50.0);
-    a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     if let Some(r) = st.update.newer() {
@@ -85,7 +92,21 @@ pub fn draw(ui: &mut Ui) {
     head.cut_right(10.0);
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+}
 
+pub fn draw_calendar(ui: &mut Ui) {
+    let mut a = ui.p.area().inset(PAD, PAD);
+    header(ui, a.cut_top(50.0));
+    a.cut_top(12.0);
+    calendar(ui, a);
+}
+
+pub fn draw(ui: &mut Ui) {
+    let st = ui.st;
+    let h = &st.cfg.home;
+    let mut a = ui.p.area().inset(PAD, PAD);
+    header(ui, a.cut_top(50.0));
+    a.cut_top(12.0);
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
@@ -584,6 +605,19 @@ mod tests {
         assert_eq!(programs_height(&state(0)), (0.0, 0.0));
         assert_eq!(programs_height(&state(3)), (3.0 * LINE, 3.0 * LINE));
         assert_eq!(programs_height(&state(20)), (LINES as f32 * LINE, 20.0 * LINE));
+    }
+    #[test]
+    fn the_calendar_grows_with_the_month_and_leaves_the_sound_alone() {
+        let ctx = Ctx { apps: 8, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = state(3);
+        st.day = smooth_core::date::Date::new(2026, 12, 28);
+        let (home, week) = (size(&st, ctx), calendar_size(&st, ctx));
+        st.month = true;
+        assert_eq!(calendar_size(&st, ctx).1, week.1 + 4.0 * 40.0);
+        assert_eq!(size(&st, ctx), home);
+        st.sound.sessions.clear();
+        st.month = false;
+        assert_eq!(calendar_size(&st, ctx), week);
     }
     #[test]
     fn outputs_make_room_only_where_they_are_asked_for() {

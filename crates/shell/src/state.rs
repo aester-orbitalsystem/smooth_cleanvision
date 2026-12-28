@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// The calendar, which a click on the date opens.
+    Calendar,
     Start,
     Code,
     /// What was copied, to choose from.
