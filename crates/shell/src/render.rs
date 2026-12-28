@@ -105,10 +105,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.home.meter_order = Meter::ALL.to_vec();
             What::Home
         }
+        "calendar" => What::Calendar,
         "month" => {
             st.month = true;
-            st.tab = Tab::Todo;
-            What::Home
+            What::Calendar
         }
         "notes" => {
             st.tab = Tab::Notes;
