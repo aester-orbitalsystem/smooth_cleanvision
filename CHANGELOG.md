@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+### New
+
+- A click on the date in the bar opens a panel of its own again: your notifications, the calendar with what is planned on the chosen
+  day, and a line to add an event. The music player stays in the home panel, which opens from the pill.
+- If you do not want your notifications in that panel, turn off "Calendar" under Settings → Notifications.
+
 ## 0.6.1
 
 The first version of this fork. It is based on Smooth 0.6.0.
